@@ -4,5 +4,7 @@
 
 ### 🌐 Live Application
 
-**[🚀 Click Here to Explore CareerOS](https://careeros-6057.ai.studio)
+**[🚀 Click Here to Explore CareerOS]
+
+https://careeros-6057.ai.studio
 
