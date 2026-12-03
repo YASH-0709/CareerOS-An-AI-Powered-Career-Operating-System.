@@ -1,10 +1,13 @@
 import React, { useState } from "react";
 import { ArrowRight, Compass, Lightbulb, Plus, Sparkles } from "lucide-react";
 import { request } from "../api";
-import type { ModuleId, Profile, ResourceType } from "../types";
+import type { LearningItem, ModuleId, Profile, Project, ResourceType } from "../types";
+import { CareerPathSimulator } from "./CareerPathSimulator";
 
 interface DiscoverViewProps {
   profile: Profile;
+  projects: Project[];
+  learning: LearningItem[];
   onNavigate: (page: ModuleId) => void;
   onQuickAdd: (resource: ResourceType, payload: Record<string, unknown>) => Promise<void>;
 }
@@ -61,7 +64,13 @@ const CAREER_TRACKS = [
   },
 ];
 
-export function DiscoverView({ profile, onNavigate, onQuickAdd }: DiscoverViewProps) {
+export function DiscoverView({
+  profile,
+  projects,
+  learning,
+  onNavigate,
+  onQuickAdd,
+}: DiscoverViewProps) {
   const [curiosity, setCuriosity] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -123,6 +132,15 @@ export function DiscoverView({ profile, onNavigate, onQuickAdd }: DiscoverViewPr
           <ArrowRight size={15} />
         </button>
       </div>
+
+      {/* Career Path & Growth Timeline Simulator */}
+      <CareerPathSimulator
+        profile={profile}
+        projects={projects}
+        learning={learning}
+        onQuickAdd={onQuickAdd}
+        onNavigate={onNavigate}
+      />
 
       {/* Personalized AI Direction Explorer */}
       <section className="rounded-lg border border-outline bg-surface p-6 space-y-5">

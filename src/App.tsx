@@ -556,6 +556,8 @@ export default function App() {
               {page === "Discover" && (
                 <DiscoverView
                   profile={profile}
+                  projects={projects}
+                  learning={learning}
                   onNavigate={setPage}
                   onQuickAdd={handleQuickAdd}
                 />
