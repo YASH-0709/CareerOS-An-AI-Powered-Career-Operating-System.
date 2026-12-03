@@ -1,0 +1,298 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user root document anchoring private CareerOS cloud subcollections.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User full display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified user email address.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "photoUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Profile avatar URL.",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "CareerNote": {
+      "title": "CareerNote",
+      "description": "Cloud-synced career note stored in Firestore under the owning user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who owns this note.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short note title.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "content": {
+          "type": "string",
+          "description": "Plain-text note body.",
+          "maxLength": 4000
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Career", "Interview", "Learning", "Meeting", "General"],
+          "description": "Organizational category for the note."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the note is pinned to the top."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded list of up to 8 short tag labels."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["ownerId", "title", "content", "category", "pinned", "createdAt", "updatedAt"]
+    },
+    "MeetSession": {
+      "title": "MeetSession",
+      "description": "Persisted Google Meet space created via Meet API.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the meeting organizer.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Session label or purpose.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "spaceName": {
+          "type": "string",
+          "description": "Google Meet resource name (e.g. spaces/abc).",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "meetingUri": {
+          "type": "string",
+          "format": "uri",
+          "description": "Join URL for the Google Meet space.",
+          "minLength": 12,
+          "maxLength": 300
+        },
+        "meetingCode": {
+          "type": "string",
+          "description": "Short Meet room code.",
+          "maxLength": 64
+        },
+        "accessType": {
+          "type": "string",
+          "enum": ["OPEN", "TRUSTED", "RESTRICTED"],
+          "description": "Google Meet space access policy."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"],
+          "description": "Lifecycle state of the saved session."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["ownerId", "title", "spaceName", "meetingUri", "meetingCode", "accessType", "status", "createdAt", "updatedAt"]
+    },
+    "MentorContact": {
+      "title": "MentorContact",
+      "description": "Career contact or mentor synced from Google Contacts (People API).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who saved this contact.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "resourceName": {
+          "type": "string",
+          "description": "Google People API resource name.",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Contact display name.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Contact email address.",
+          "maxLength": 254
+        },
+        "phone": {
+          "type": "string",
+          "description": "Contact phone number.",
+          "maxLength": 40
+        },
+        "organization": {
+          "type": "string",
+          "description": "Contact company or university.",
+          "maxLength": 160
+        },
+        "relationship": {
+          "type": "string",
+          "enum": ["Mentor", "Recruiter", "Peer", "Instructor", "Other"],
+          "description": "Career network role."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Private outreach or conversation notes.",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["ownerId", "resourceName", "displayName", "relationship", "createdAt", "updatedAt"]
+    },
+    "SyncedCourse": {
+      "title": "SyncedCourse",
+      "description": "Google Classroom course metadata synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the owning student or instructor.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "courseId": {
+          "type": "string",
+          "description": "Google Classroom course ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Course display title.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "section": {
+          "type": "string",
+          "description": "Course section or term.",
+          "maxLength": 120
+        },
+        "courseState": {
+          "type": "string",
+          "enum": ["ACTIVE", "ARCHIVED", "PROVISIONED", "DECLINED", "SUSPENDED"],
+          "description": "Classroom course state."
+        },
+        "alternateLink": {
+          "type": "string",
+          "format": "uri",
+          "description": "Direct link to Google Classroom course.",
+          "maxLength": 500
+        },
+        "importedCount": {
+          "type": "number",
+          "description": "Number of assignments imported into CareerOS Roadmap."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["ownerId", "courseId", "name", "courseState", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user root profile anchoring all subcollections."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/CareerNote" },
+      "description": "Real-time cloud career notes belonging to the user."
+    },
+    "/users/{userId}/meetings/{meetingId}": {
+      "schema": { "$ref": "#/entities/MeetSession" },
+      "description": "Saved Google Meet spaces created and managed by the user."
+    },
+    "/users/{userId}/savedContacts/{contactId}": {
+      "schema": { "$ref": "#/entities/MentorContact" },
+      "description": "Saved contacts and career mentors synced from Google Contacts."
+    },
+    "/users/{userId}/classroomSync/{courseId}": {
+      "schema": { "$ref": "#/entities/SyncedCourse" },
+      "description": "Synced Google Classroom courses and assignment import counts."
+    }
+  }
+}

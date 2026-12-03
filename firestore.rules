@@ -1,0 +1,320 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Reusable Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function userAccountExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidTags(data) {
+      return !('tags' in data) || (
+        data.tags is list &&
+        data.tags.size() <= 8 &&
+        (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() >= 1 && data.tags[0].size() <= 32))
+      );
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && isOptionalString(data, 'photoUrl', 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCareerNote(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'content', 'category', 'pinned', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'content', 'category', 'pinned', 'tags', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.content is string && data.content.size() <= 4000
+        && data.category in ['Career', 'Interview', 'Learning', 'Meeting', 'General']
+        && data.pinned is bool
+        && isValidTags(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMeetSession(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'spaceName', 'meetingUri', 'meetingCode', 'accessType', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'spaceName', 'meetingUri', 'meetingCode', 'accessType', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.spaceName is string && data.spaceName.size() >= 1 && data.spaceName.size() <= 200
+        && data.meetingUri is string && data.meetingUri.size() >= 12 && data.meetingUri.size() <= 300
+        && data.meetingCode is string && data.meetingCode.size() <= 64
+        && data.accessType in ['OPEN', 'TRUSTED', 'RESTRICTED']
+        && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMentorContact(data, userId) {
+      return data.keys().hasAll(['ownerId', 'resourceName', 'displayName', 'relationship', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'resourceName', 'displayName', 'email', 'phone', 'organization', 'relationship', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.resourceName is string && data.resourceName.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 160
+        && isOptionalString(data, 'email', 254)
+        && isOptionalString(data, 'phone', 40)
+        && isOptionalString(data, 'organization', 160)
+        && data.relationship in ['Mentor', 'Recruiter', 'Peer', 'Instructor', 'Other']
+        && isOptionalString(data, 'notes', 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyncedCourse(data, userId) {
+      return data.keys().hasAll(['ownerId', 'courseId', 'name', 'courseState', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'courseId', 'name', 'section', 'courseState', 'alternateLink', 'importedCount', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.courseId is string && isValidId(data.courseId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && isOptionalString(data, 'section', 120)
+        && data.courseState in ['ACTIVE', 'ARCHIVED', 'PROVISIONED', 'DECLINED', 'SUSPENDED']
+        && isOptionalString(data, 'alternateLink', 500)
+        && (!('importedCount' in data) || (data.importedCount is number && data.importedCount >= 0 && data.importedCount <= 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Collection Rules
+    match /users/{userId} {
+      // Strictly owner-only get (contains PII email). No blanket list on /users.
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']);
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // Cloud Career Notes subcollection
+      match /notes/{noteId} {
+        allow get: if isValidId(userId)
+          && isValidId(noteId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(noteId)
+          && isValidCareerNote(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userAccountExists(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(noteId)
+          && isValidCareerNote(incoming(), userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && userAccountExists(userId)
+          && (
+            // Action: Toggle pin
+            incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'updatedAt']) ||
+            // Action: Edit note content
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'pinned', 'tags', 'updatedAt'])
+          );
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(noteId)
+          && existing().ownerId == request.auth.uid
+          && userAccountExists(userId);
+      }
+
+      // Google Meet Sessions subcollection
+      match /meetings/{meetingId} {
+        allow get: if isValidId(userId)
+          && isValidId(meetingId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(meetingId)
+          && isValidMeetSession(incoming(), userId)
+          && incoming().status == 'active'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userAccountExists(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(meetingId)
+          && isValidMeetSession(incoming(), userId)
+          && existing().ownerId == request.auth.uid
+          && existing().status != 'archived'
+          && incoming().ownerId == existing().ownerId
+          && incoming().spaceName == existing().spaceName
+          && incoming().meetingUri == existing().meetingUri
+          && incoming().meetingCode == existing().meetingCode
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && userAccountExists(userId)
+          && (
+            // Action: Change Google Meet space access policy
+            (incoming().status == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['accessType', 'updatedAt'])) ||
+            // Action: Rename meeting or update access
+            (incoming().status == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'accessType', 'updatedAt'])) ||
+            // Action: Archive meeting (terminal state)
+            (incoming().status == 'archived' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(meetingId)
+          && existing().ownerId == request.auth.uid
+          && userAccountExists(userId);
+      }
+
+      // Saved Contacts / Mentors subcollection (PII isolated to owner)
+      match /savedContacts/{contactId} {
+        allow get: if isValidId(userId)
+          && isValidId(contactId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(contactId)
+          && isValidMentorContact(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userAccountExists(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(contactId)
+          && isValidMentorContact(incoming(), userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().resourceName == existing().resourceName
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && userAccountExists(userId)
+          && (
+            // Action: Update relationship or notes
+            incoming().diff(existing()).affectedKeys().hasOnly(['relationship', 'notes', 'updatedAt']) ||
+            // Action: Sync full contact details
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'phone', 'organization', 'relationship', 'notes', 'updatedAt'])
+          );
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(contactId)
+          && existing().ownerId == request.auth.uid
+          && userAccountExists(userId);
+      }
+
+      // Google Classroom Sync subcollection
+      match /classroomSync/{courseId} {
+        allow get: if isValidId(userId)
+          && isValidId(courseId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(courseId)
+          && isValidSyncedCourse(incoming(), userId)
+          && incoming().courseId == courseId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userAccountExists(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(courseId)
+          && isValidSyncedCourse(incoming(), userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().courseId == existing().courseId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && userAccountExists(userId)
+          && (
+            // Action: Increment imported assignment count
+            incoming().diff(existing()).affectedKeys().hasOnly(['importedCount', 'updatedAt']) ||
+            // Action: Refresh synced course metadata
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'section', 'courseState', 'alternateLink', 'importedCount', 'updatedAt'])
+          );
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(courseId)
+          && existing().ownerId == request.auth.uid
+          && userAccountExists(userId);
+      }
+    }
+  }
+}
