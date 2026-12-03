@@ -6,6 +6,16 @@ import type { Request, Response, NextFunction } from "express";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import db from "./src/db.ts";
+import {
+  deleteUserWorkspaceItem,
+  getOrCreateSqlUser,
+  listUserWorkspaceItems,
+  saveUserWorkspaceItem,
+} from "./src/db/users.ts";
+import {
+  requireFirebaseAuth,
+  type FirebaseAuthRequest,
+} from "./src/middleware/auth.ts";
 
 interface AuthedRequest extends Request {
   userId?: number;
@@ -1033,6 +1043,73 @@ Guidelines:
       const msg = err instanceof Error ? err.message : "AI assist request failed.";
       const status = msg.includes("GEMINI_API_KEY") ? 503 : 500;
       res.status(status).json({ error: msg });
+    }
+  });
+
+  // --- Cloud SQL Pinned Workspace Library (Firebase-Auth verified) ---
+  const VALID_WORKSPACE_KINDS = new Set(["drive", "doc", "slide", "sheet", "task"]);
+
+  app.get("/api/sql/workspace-items", requireFirebaseAuth, async (req: FirebaseAuthRequest, res: Response) => {
+    try {
+      const fbUser = req.firebaseUser!;
+      await getOrCreateSqlUser(
+        fbUser.uid,
+        fbUser.email || "user@example.com",
+        typeof fbUser.name === "string" && fbUser.name ? fbUser.name : "CareerOS User"
+      );
+      const items = await listUserWorkspaceItems(fbUser.uid);
+      res.json(items);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "Failed to load saved workspace items.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post("/api/sql/workspace-items", requireFirebaseAuth, async (req: FirebaseAuthRequest, res: Response) => {
+    const fbUser = req.firebaseUser!;
+    const externalId = safeString(req.body?.externalId, 240);
+    const kind = safeString(req.body?.kind, 32);
+    const title = safeString(req.body?.title, 240);
+    const mimeType = safeString(req.body?.mimeType, 160);
+    const webUrl = safeHttpUrl(req.body?.webUrl);
+    const notes = safeString(req.body?.notes, 1000);
+
+    if (!externalId || !title || !VALID_WORKSPACE_KINDS.has(kind)) {
+      res.status(400).json({ error: "Valid externalId, kind, and title are required." });
+      return;
+    }
+
+    try {
+      const saved = await saveUserWorkspaceItem(
+        fbUser.uid,
+        fbUser.email || "user@example.com",
+        typeof fbUser.name === "string" && fbUser.name ? fbUser.name : "CareerOS User",
+        { externalId, kind, title, mimeType, webUrl, notes }
+      );
+      res.status(201).json(saved);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "Failed to save workspace item.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.delete("/api/sql/workspace-items/:id", requireFirebaseAuth, async (req: FirebaseAuthRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "Invalid workspace item ID." });
+      return;
+    }
+
+    try {
+      const removed = await deleteUserWorkspaceItem(req.firebaseUser!.uid, id);
+      if (!removed) {
+        res.status(404).json({ error: "Workspace item not found." });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "Failed to remove workspace item.";
+      res.status(500).json({ error: msg });
     }
   });
 

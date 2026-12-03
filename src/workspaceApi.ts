@@ -275,3 +275,659 @@ export async function postClassroomAnnouncement(
     }
   );
 }
+
+// ============================================================================
+// Google Drive API v3 & Google Picker
+// ============================================================================
+export interface DriveFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  modifiedTime?: string;
+  webViewLink?: string;
+  size?: string;
+}
+
+export const MIME_TYPES = {
+  folder: 'application/vnd.google-apps.folder',
+  doc: 'application/vnd.google-apps.document',
+  slide: 'application/vnd.google-apps.presentation',
+  sheet: 'application/vnd.google-apps.spreadsheet',
+} as const;
+
+export async function listDriveFiles(
+  accessToken: string,
+  options: { query?: string; mimeType?: string; pageSize?: number } = {}
+): Promise<DriveFile[]> {
+  const clauses: string[] = ['trashed = false'];
+  if (options.mimeType) {
+    clauses.push(`mimeType = '${options.mimeType.replace(/'/g, "\\'")}'`);
+  }
+  if (options.query && options.query.trim()) {
+    clauses.push(`name contains '${options.query.trim().replace(/'/g, "\\'")}'`);
+  }
+  const params = new URLSearchParams({
+    q: clauses.join(' and '),
+    pageSize: String(options.pageSize ?? 25),
+    orderBy: 'modifiedTime desc',
+    fields: 'files(id,name,mimeType,modifiedTime,webViewLink,size)',
+  });
+  const data = await workspaceFetch<{ files?: DriveFile[] }>(
+    `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+    accessToken
+  );
+  return data.files || [];
+}
+
+export async function createDriveFile(
+  accessToken: string,
+  name: string,
+  mimeType: string
+): Promise<DriveFile> {
+  return workspaceFetch<DriveFile>(
+    'https://www.googleapis.com/drive/v3/files?fields=id,name,mimeType,modifiedTime,webViewLink',
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({ name, mimeType }),
+    }
+  );
+}
+
+export async function renameDriveFile(
+  accessToken: string,
+  fileId: string,
+  name: string
+): Promise<DriveFile> {
+  return workspaceFetch<DriveFile>(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+      fileId
+    )}?fields=id,name,mimeType,modifiedTime,webViewLink`,
+    accessToken,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }
+  );
+}
+
+export async function deleteDriveFile(
+  accessToken: string,
+  fileId: string
+): Promise<void> {
+  await workspaceFetch<Record<string, never>>(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
+    accessToken,
+    { method: 'DELETE' }
+  );
+}
+
+export interface PickedDriveDoc {
+  id: string;
+  name: string;
+  mimeType: string;
+  url?: string;
+}
+
+declare global {
+  interface Window {
+    gapi?: {
+      load: (apiName: string, callback: () => void) => void;
+    };
+    google?: {
+      picker?: {
+        PickerBuilder: new () => {
+          addView: (view: unknown) => unknown;
+          setOAuthToken: (token: string) => unknown;
+          setCallback: (cb: (data: { action?: string; docs?: PickedDriveDoc[] }) => void) => unknown;
+          setOrigin: (origin: string) => unknown;
+          build: () => { setVisible: (visible: boolean) => void };
+        };
+        ViewId: {
+          DOCS: string;
+          DOCUMENTS: string;
+          PRESENTATIONS: string;
+          SPREADSHEETS: string;
+        };
+        Action: {
+          PICKED: string;
+          CANCEL: string;
+        };
+      };
+    };
+  }
+}
+
+async function ensureGapiPickerLoaded(): Promise<void> {
+  if (window.google?.picker) return;
+
+  if (!window.gapi) {
+    await new Promise<void>((resolve, reject) => {
+      const existing = document.querySelector<HTMLScriptElement>(
+        'script[src="https://apis.google.com/js/api.js"]'
+      );
+      if (existing) {
+        const timer = window.setInterval(() => {
+          if (window.gapi) {
+            window.clearInterval(timer);
+            resolve();
+          }
+        }, 100);
+        window.setTimeout(() => {
+          window.clearInterval(timer);
+          if (!window.gapi) {
+            reject(new Error('Google Picker script did not finish loading.'));
+          }
+        }, 8000);
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://apis.google.com/js/api.js';
+      script.async = true;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error('Failed to load Google Picker script.'));
+      document.body.appendChild(script);
+    });
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    if (!window.gapi) {
+      reject(new Error('Google API loader unavailable.'));
+      return;
+    }
+    window.gapi.load('picker', () => {
+      if (window.google?.picker) {
+        resolve();
+      } else {
+        reject(new Error('Google Picker module failed to initialize.'));
+      }
+    });
+  });
+}
+
+export async function openGoogleDrivePicker(
+  accessToken: string,
+  view: 'DOCS' | 'DOCUMENTS' | 'PRESENTATIONS' | 'SPREADSHEETS' = 'DOCS'
+): Promise<PickedDriveDoc | null> {
+  await ensureGapiPickerLoaded();
+  const pickerNs = window.google?.picker;
+  if (!pickerNs) {
+    throw new Error('Google Picker is not available.');
+  }
+
+  const pickerOrigin =
+    window.location.ancestorOrigins && window.location.ancestorOrigins.length > 0
+      ? window.location.ancestorOrigins[window.location.ancestorOrigins.length - 1]
+      : window.location.origin;
+
+  return new Promise<PickedDriveDoc | null>((resolve) => {
+    const viewId = pickerNs.ViewId[view] || pickerNs.ViewId.DOCS;
+    const builder = new pickerNs.PickerBuilder();
+    (builder.addView(viewId) as typeof builder);
+    (builder.setOAuthToken(accessToken) as typeof builder);
+    (builder.setOrigin(pickerOrigin) as typeof builder);
+    (builder.setCallback((data) => {
+      if (data.action === pickerNs.Action.PICKED && data.docs?.[0]) {
+        resolve(data.docs[0]);
+      } else if (data.action === pickerNs.Action.CANCEL) {
+        resolve(null);
+      }
+    }) as typeof builder);
+    const picker = builder.build();
+    picker.setVisible(true);
+  });
+}
+
+// ============================================================================
+// Google Tasks API v1
+// ============================================================================
+export interface GoogleTaskList {
+  id: string;
+  title: string;
+  updated?: string;
+}
+
+export interface GoogleTaskItem {
+  id: string;
+  title: string;
+  notes?: string;
+  due?: string;
+  status: 'needsAction' | 'completed';
+  completed?: string;
+  updated?: string;
+}
+
+export async function listGoogleTaskLists(accessToken: string): Promise<GoogleTaskList[]> {
+  const data = await workspaceFetch<{ items?: GoogleTaskList[] }>(
+    'https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=30',
+    accessToken
+  );
+  return data.items || [];
+}
+
+export async function createGoogleTaskList(
+  accessToken: string,
+  title: string
+): Promise<GoogleTaskList> {
+  return workspaceFetch<GoogleTaskList>(
+    'https://tasks.googleapis.com/tasks/v1/users/@me/lists',
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }
+  );
+}
+
+export async function listGoogleTasks(
+  accessToken: string,
+  taskListId: string
+): Promise<GoogleTaskItem[]> {
+  const data = await workspaceFetch<{ items?: GoogleTaskItem[] }>(
+    `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(
+      taskListId
+    )}/tasks?showCompleted=true&showHidden=true&maxResults=50`,
+    accessToken
+  );
+  return data.items || [];
+}
+
+export async function createGoogleTask(
+  accessToken: string,
+  taskListId: string,
+  input: { title: string; notes?: string; dueDate?: string }
+): Promise<GoogleTaskItem> {
+  const body: Record<string, unknown> = { title: input.title };
+  if (input.notes) body.notes = input.notes;
+  if (input.dueDate) body.due = `${input.dueDate}T00:00:00.000Z`;
+  return workspaceFetch<GoogleTaskItem>(
+    `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(taskListId)}/tasks`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }
+  );
+}
+
+export async function updateGoogleTask(
+  accessToken: string,
+  taskListId: string,
+  taskId: string,
+  patch: { title?: string; status?: 'needsAction' | 'completed'; notes?: string }
+): Promise<GoogleTaskItem> {
+  return workspaceFetch<GoogleTaskItem>(
+    `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(
+      taskListId
+    )}/tasks/${encodeURIComponent(taskId)}`,
+    accessToken,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }
+  );
+}
+
+export async function deleteGoogleTask(
+  accessToken: string,
+  taskListId: string,
+  taskId: string
+): Promise<void> {
+  await workspaceFetch<Record<string, never>>(
+    `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(
+      taskListId
+    )}/tasks/${encodeURIComponent(taskId)}`,
+    accessToken,
+    { method: 'DELETE' }
+  );
+}
+
+// ============================================================================
+// Google Docs API v1
+// ============================================================================
+export interface GoogleDocDetail {
+  documentId: string;
+  title: string;
+  plainText: string;
+  endIndex: number;
+}
+
+export async function createGoogleDoc(
+  accessToken: string,
+  title: string
+): Promise<{ documentId: string; title: string }> {
+  return workspaceFetch<{ documentId: string; title: string }>(
+    'https://docs.googleapis.com/v1/documents',
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }
+  );
+}
+
+export async function getGoogleDoc(
+  accessToken: string,
+  documentId: string
+): Promise<GoogleDocDetail> {
+  const raw = await workspaceFetch<{
+    documentId: string;
+    title: string;
+    body?: {
+      content?: Array<{
+        endIndex?: number;
+        paragraph?: {
+          elements?: Array<{ textRun?: { content?: string } }>;
+        };
+      }>;
+    };
+  }>(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}`, accessToken);
+
+  const chunks: string[] = [];
+  let maxEnd = 1;
+  for (const el of raw.body?.content || []) {
+    if (typeof el.endIndex === 'number' && el.endIndex > maxEnd) {
+      maxEnd = el.endIndex;
+    }
+    if (el.paragraph?.elements) {
+      for (const run of el.paragraph.elements) {
+        if (run.textRun?.content) {
+          chunks.push(run.textRun.content);
+        }
+      }
+    }
+  }
+
+  return {
+    documentId: raw.documentId,
+    title: raw.title,
+    plainText: chunks.join(''),
+    endIndex: Math.max(1, maxEnd - 1),
+  };
+}
+
+export async function appendTextToGoogleDoc(
+  accessToken: string,
+  documentId: string,
+  index: number,
+  text: string
+): Promise<void> {
+  await workspaceFetch<Record<string, unknown>>(
+    `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            insertText: {
+              location: { index: Math.max(1, index) },
+              text: `${text.startsWith('\n') ? '' : '\n'}${text}`,
+            },
+          },
+        ],
+      }),
+    }
+  );
+}
+
+// ============================================================================
+// Google Slides API v1
+// ============================================================================
+export interface GoogleSlideSummary {
+  objectId: string;
+  index: number;
+  textLines: string[];
+}
+
+export interface GooglePresentationDetail {
+  presentationId: string;
+  title: string;
+  slides: GoogleSlideSummary[];
+}
+
+export async function createGooglePresentation(
+  accessToken: string,
+  title: string
+): Promise<{ presentationId: string; title: string }> {
+  return workspaceFetch<{ presentationId: string; title: string }>(
+    'https://slides.googleapis.com/v1/presentations',
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }
+  );
+}
+
+export async function getGooglePresentation(
+  accessToken: string,
+  presentationId: string
+): Promise<GooglePresentationDetail> {
+  const raw = await workspaceFetch<{
+    presentationId: string;
+    title: string;
+    slides?: Array<{
+      objectId: string;
+      pageElements?: Array<{
+        shape?: {
+          text?: {
+            textElements?: Array<{ textRun?: { content?: string } }>;
+          };
+        };
+      }>;
+    }>;
+  }>(
+    `https://slides.googleapis.com/v1/presentations/${encodeURIComponent(presentationId)}`,
+    accessToken
+  );
+
+  const slides: GoogleSlideSummary[] = (raw.slides || []).map((slide, idx) => {
+    const lines: string[] = [];
+    for (const el of slide.pageElements || []) {
+      const textEls = el.shape?.text?.textElements || [];
+      const joined = textEls.map((t) => t.textRun?.content || '').join('').trim();
+      if (joined) lines.push(joined);
+    }
+    return {
+      objectId: slide.objectId,
+      index: idx + 1,
+      textLines: lines,
+    };
+  });
+
+  return {
+    presentationId: raw.presentationId,
+    title: raw.title,
+    slides,
+  };
+}
+
+export async function appendSlideToPresentation(
+  accessToken: string,
+  presentationId: string
+): Promise<void> {
+  await workspaceFetch<Record<string, unknown>>(
+    `https://slides.googleapis.com/v1/presentations/${encodeURIComponent(
+      presentationId
+    )}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            createSlide: {
+              slideLayoutReference: { predefinedLayout: 'TITLE_AND_BODY' },
+            },
+          },
+        ],
+      }),
+    }
+  );
+}
+
+// ============================================================================
+// Google Sheets API v4
+// ============================================================================
+export interface GoogleSpreadsheetMeta {
+  spreadsheetId: string;
+  title: string;
+  spreadsheetUrl?: string;
+  sheetTitles: string[];
+}
+
+export async function createGoogleSpreadsheet(
+  accessToken: string,
+  title: string
+): Promise<GoogleSpreadsheetMeta> {
+  const raw = await workspaceFetch<{
+    spreadsheetId: string;
+    spreadsheetUrl?: string;
+    properties?: { title?: string };
+    sheets?: Array<{ properties?: { title?: string } }>;
+  }>('https://sheets.googleapis.com/v4/spreadsheets', accessToken, {
+    method: 'POST',
+    body: JSON.stringify({ properties: { title } }),
+  });
+
+  return {
+    spreadsheetId: raw.spreadsheetId,
+    title: raw.properties?.title || title,
+    spreadsheetUrl: raw.spreadsheetUrl,
+    sheetTitles: (raw.sheets || [])
+      .map((s) => s.properties?.title)
+      .filter((t): t is string => Boolean(t)),
+  };
+}
+
+export async function getGoogleSpreadsheetMeta(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<GoogleSpreadsheetMeta> {
+  const raw = await workspaceFetch<{
+    spreadsheetId: string;
+    spreadsheetUrl?: string;
+    properties?: { title?: string };
+    sheets?: Array<{ properties?: { title?: string } }>;
+  }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties.title`,
+    accessToken
+  );
+
+  return {
+    spreadsheetId: raw.spreadsheetId,
+    title: raw.properties?.title || 'Untitled Spreadsheet',
+    spreadsheetUrl: raw.spreadsheetUrl,
+    sheetTitles: (raw.sheets || [])
+      .map((s) => s.properties?.title)
+      .filter((t): t is string => Boolean(t)),
+  };
+}
+
+export async function getGoogleSheetValues(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetTitle: string
+): Promise<string[][]> {
+  const safeSheet = `'${sheetTitle.replace(/'/g, "''")}'!A1:J40`;
+  const data = await workspaceFetch<{ values?: string[][] }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${encodeURIComponent(safeSheet)}`,
+    accessToken
+  );
+  return data.values || [];
+}
+
+export async function appendGoogleSheetRow(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetTitle: string,
+  values: string[]
+): Promise<void> {
+  const safeRange = `'${sheetTitle.replace(/'/g, "''")}'!A1`;
+  await workspaceFetch<Record<string, unknown>>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${encodeURIComponent(safeRange)}:append?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        values: [values],
+      }),
+    }
+  );
+}
+
+// ============================================================================
+// CareerOS Pinned Workspace Library (Cloud SQL backend via Firebase ID token)
+// ============================================================================
+export interface PinnedWorkspaceItem {
+  id: number;
+  externalId: string;
+  kind: 'drive' | 'doc' | 'slide' | 'sheet' | 'task';
+  title: string;
+  mimeType: string;
+  webUrl: string;
+  notes: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export async function fetchPinnedWorkspaceItems(
+  idToken: string
+): Promise<PinnedWorkspaceItem[]> {
+  const res = await fetch('/api/sql/workspace-items', {
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || 'Failed to load pinned items.');
+  }
+  return Array.isArray(data) ? (data as PinnedWorkspaceItem[]) : [];
+}
+
+export async function savePinnedWorkspaceItem(
+  idToken: string,
+  item: {
+    externalId: string;
+    kind: PinnedWorkspaceItem['kind'];
+    title: string;
+    mimeType?: string;
+    webUrl?: string;
+    notes?: string;
+  }
+): Promise<PinnedWorkspaceItem> {
+  const res = await fetch('/api/sql/workspace-items', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(item),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || 'Failed to pin item.');
+  }
+  return data as PinnedWorkspaceItem;
+}
+
+export async function deletePinnedWorkspaceItem(
+  idToken: string,
+  id: number
+): Promise<void> {
+  const res = await fetch(`/api/sql/workspace-items/${id}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || 'Failed to remove pinned item.');
+  }
+}
+

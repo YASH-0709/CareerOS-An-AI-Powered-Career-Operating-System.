@@ -19,14 +19,18 @@ import {
   Check,
   Copy,
   ExternalLink,
+  FileSpreadsheet,
   FileText,
   GraduationCap,
+  HardDrive,
   Info,
+  ListTodo,
   LogOut,
   Megaphone,
   Pencil,
   Pin,
   Plus,
+  Presentation,
   RefreshCw,
   Search,
   Send,
@@ -74,8 +78,18 @@ import {
 } from '../workspaceApi';
 import { ConfirmActionModal, type ConfirmActionState } from './ConfirmActionModal';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import { type DocsSuiteTab, WorkspaceDocsSuiteView } from './WorkspaceDocsSuiteView';
 
-type WorkspaceTab = 'meet' | 'contacts' | 'classroom' | 'notes';
+type WorkspaceTab =
+  | 'meet'
+  | 'contacts'
+  | 'classroom'
+  | 'drive'
+  | 'tasks'
+  | 'docs'
+  | 'slides'
+  | 'sheets'
+  | 'notes';
 type NoteCategory = 'Career' | 'Interview' | 'Learning' | 'Meeting' | 'General';
 type ContactRelationship = 'Mentor' | 'Recruiter' | 'Peer' | 'Instructor' | 'Other';
 
@@ -973,12 +987,12 @@ export function WorkspaceView({ onQuickAdd, onNotify }: WorkspaceViewProps) {
               {!needsAuth && firebaseUser
                 ? `Connected as ${firebaseUser.email || firebaseUser.displayName}`
                 : firebaseUser
-                ? 'Firestore active · Re-authorize Google for Meet, Contacts & Classroom'
+                ? 'Active · Re-authorize Google for Meet, Drive, Tasks, Docs & Classroom'
                 : 'Not signed in with Google'}
             </span>
           </div>
           <p className="text-sm text-ink-secondary leading-relaxed max-w-2xl">
-            Host career coaching calls in Google Meet, manage mentors in Google Contacts, import coursework from Google Classroom, and sync notes in real time with Firebase.
+            Host Google Meet calls, manage mentors in Contacts, sync Google Classroom coursework, browse Google Drive &amp; Picker, organize Google Tasks, edit Docs/Slides/Sheets, and keep cloud notes synced.
           </p>
         </div>
 
@@ -1032,10 +1046,20 @@ export function WorkspaceView({ onQuickAdd, onNotify }: WorkspaceViewProps) {
         {(
           [
             { id: 'meet', label: 'Google Meet', icon: Video, count: meetings.length },
-            { id: 'contacts', label: 'Contacts & Mentors', icon: Users, count: savedContacts.length },
-            { id: 'classroom', label: 'Google Classroom', icon: GraduationCap, count: courses.length },
-            { id: 'notes', label: 'Cloud Notes (Keep Alt)', icon: StickyNote, count: notes.length },
-          ] as const
+            { id: 'contacts', label: 'Contacts', icon: Users, count: savedContacts.length },
+            { id: 'classroom', label: 'Classroom', icon: GraduationCap, count: courses.length },
+            { id: 'drive', label: 'Drive & Picker', icon: HardDrive },
+            { id: 'tasks', label: 'Tasks', icon: ListTodo },
+            { id: 'docs', label: 'Docs', icon: FileText },
+            { id: 'slides', label: 'Slides', icon: Presentation },
+            { id: 'sheets', label: 'Sheets', icon: FileSpreadsheet },
+            { id: 'notes', label: 'Cloud Notes', icon: StickyNote, count: notes.length },
+          ] as Array<{
+            id: WorkspaceTab;
+            label: string;
+            icon: React.ComponentType<{ size?: number }>;
+            count?: number;
+          }>
         ).map(({ id, label, icon: Icon, count }) => {
           const active = tab === id;
           return (
@@ -1051,13 +1075,15 @@ export function WorkspaceView({ onQuickAdd, onNotify }: WorkspaceViewProps) {
             >
               <Icon size={15} />
               <span>{label}</span>
-              <span
-                className={`font-mono text-[11px] tabular-nums ${
-                  active ? 'opacity-90' : 'text-ink-muted'
-                }`}
-              >
-                {count}
-              </span>
+              {typeof count === 'number' && (
+                <span
+                  className={`font-mono text-[11px] tabular-nums ${
+                    active ? 'opacity-90' : 'text-ink-muted'
+                  }`}
+                >
+                  {count}
+                </span>
+              )}
             </button>
           );
         })}
@@ -2054,6 +2080,28 @@ export function WorkspaceView({ onQuickAdd, onNotify }: WorkspaceViewProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {(tab === 'drive' ||
+        tab === 'tasks' ||
+        tab === 'docs' ||
+        tab === 'slides' ||
+        tab === 'sheets') && (
+        <WorkspaceDocsSuiteView
+          mode={tab as DocsSuiteTab}
+          firebaseUser={firebaseUser}
+          accessToken={accessToken}
+          needsAuth={needsAuth}
+          isLoggingIn={isLoggingIn}
+          onGoogleLogin={handleGoogleLogin}
+          onSwitchMode={(nextMode) => setTab(nextMode)}
+          onQuickAdd={onQuickAdd}
+          onNotify={onNotify}
+          onApiError={handleWorkspaceApiError}
+          onRequestConfirm={setConfirmAction}
+          onCloseConfirm={() => setConfirmAction(null)}
+          setConfirmBusy={setConfirmBusy}
+        />
       )}
 
       <ConfirmActionModal

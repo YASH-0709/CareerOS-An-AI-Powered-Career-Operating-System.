@@ -57,6 +57,32 @@ export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/classroom.student-submissions.students.readonly',
   'https://www.googleapis.com/auth/classroom.topics',
   'https://www.googleapis.com/auth/classroom.topics.readonly',
+  // Google Drive & Picker
+  'https://www.googleapis.com/auth/drive',
+  'https://www.googleapis.com/auth/drive.activity',
+  'https://www.googleapis.com/auth/drive.activity.readonly',
+  'https://www.googleapis.com/auth/drive.appdata',
+  'https://www.googleapis.com/auth/drive.apps.readonly',
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive.install',
+  'https://www.googleapis.com/auth/drive.meet.readonly',
+  'https://www.googleapis.com/auth/drive.metadata',
+  'https://www.googleapis.com/auth/drive.metadata.readonly',
+  'https://www.googleapis.com/auth/drive.photos.readonly',
+  'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/drive.scripts',
+  // Google Tasks
+  'https://www.googleapis.com/auth/tasks',
+  'https://www.googleapis.com/auth/tasks.readonly',
+  // Google Docs
+  'https://www.googleapis.com/auth/documents',
+  'https://www.googleapis.com/auth/documents.readonly',
+  // Google Slides
+  'https://www.googleapis.com/auth/presentations',
+  'https://www.googleapis.com/auth/presentations.readonly',
+  // Google Sheets
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/spreadsheets.readonly',
 ] as const;
 
 export const BLUEPRINT_LIMITS = {
@@ -95,7 +121,10 @@ export function sanitizeDocumentId(raw: string): string {
 }
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const firestoreDatabaseId =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-careeros-e5b6c804-bd89-43f3-8c33-c5a87855d7f8';
+export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
@@ -240,6 +269,11 @@ export async function googleSignIn(): Promise<{
 
 export async function getAccessToken(): Promise<string | null> {
   return cachedAccessToken;
+}
+
+export async function getFirebaseIdToken(): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  return auth.currentUser.getIdToken();
 }
 
 export function clearCachedAccessToken(): void {
