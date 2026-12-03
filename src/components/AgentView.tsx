@@ -5,11 +5,14 @@ import {
   Plus,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   UserRound,
 } from "lucide-react";
 import type {
+  AgentRolePreset,
+  ChatModelId,
   ConversationMessage,
   DashboardSummary,
   Profile,
@@ -21,8 +24,14 @@ interface AgentViewProps {
   messages: ConversationMessage[];
   input: string;
   busy: boolean;
+  model: ChatModelId;
+  rolePreset: AgentRolePreset;
+  customInstruction: string;
   profile: Profile;
   dash: DashboardSummary;
+  onModelChange: (model: ChatModelId) => void;
+  onRolePresetChange: (role: AgentRolePreset) => void;
+  onCustomInstructionChange: (text: string) => void;
   onInputChange: (val: string) => void;
   onSend: (e: React.FormEvent) => void;
   onClearHistory: () => void;
@@ -36,12 +45,39 @@ const STARTER_PROMPTS = [
   "How should I frame my existing projects for a technical interview?",
 ];
 
+const MODEL_OPTIONS: Array<{ id: ChatModelId; label: string; detail: string }> = [
+  {
+    id: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen",
+    detail: "Balanced depth & career coaching",
+  },
+  {
+    id: "gemini-3.1-flash-lite",
+    label: "Gemini 3.1 Flash Lite",
+    detail: "Low-latency fast replies",
+  },
+];
+
+const ROLE_OPTIONS: Array<{ id: AgentRolePreset; label: string }> = [
+  { id: "coach", label: "Career Coach" },
+  { id: "interviewer", label: "Technical Interviewer" },
+  { id: "reviewer", label: "Resume & Portfolio Reviewer" },
+  { id: "strategist", label: "Skill Strategist" },
+  { id: "custom", label: "Custom System Role" },
+];
+
 export function AgentView({
   messages,
   input,
   busy,
+  model,
+  rolePreset,
+  customInstruction,
   profile,
   dash,
+  onModelChange,
+  onRolePresetChange,
+  onCustomInstructionChange,
   onInputChange,
   onSend,
   onClearHistory,
@@ -49,6 +85,7 @@ export function AgentView({
 }: AgentViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [appliedActions, setAppliedActions] = useState<Record<string, boolean>>({});
+  const [showRoleDrawer, setShowRoleDrawer] = useState(false);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -95,31 +132,103 @@ export function AgentView({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Main Conversation Surface */}
-      <div className="lg:col-span-8 rounded-lg border border-outline bg-surface flex flex-col h-[680px]">
-        <div className="px-6 py-4 border-b border-divider flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-md bg-ocean text-ocean-contrast flex items-center justify-center shrink-0">
-              <Sparkles size={18} />
+      <div className="lg:col-span-8 rounded-lg border border-outline bg-surface flex flex-col h-[700px]">
+        <div className="px-5 py-4 border-b border-divider space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="h-9 w-9 rounded-md bg-ocean text-ocean-contrast flex items-center justify-center shrink-0">
+                <Sparkles size={18} />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-semibold text-ink">
+                  CareerOS AI Agent
+                </h2>
+                <p className="text-xs text-ink-muted">
+                  Multi-turn chat connected to your profile, roadmap, projects, and courses
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="font-display text-base font-semibold text-ink">
-                CareerOS AI Agent
-              </h2>
-              <p className="text-xs text-ink-muted">
-                Connected to your profile, split-rail roadmap, courses, projects, and opportunities
-              </p>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRoleDrawer((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                  showRoleDrawer || rolePreset === "custom"
+                    ? "border-ocean bg-electric-soft text-electric-text"
+                    : "border-outline bg-surface-low text-ink-secondary hover:text-ink"
+                }`}
+              >
+                <SlidersHorizontal size={13} />
+                <span>Role &amp; Model</span>
+              </button>
+
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearHistory}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md text-ink-muted hover:text-status-danger hover:bg-surface-low transition-colors cursor-pointer"
+                >
+                  <Trash2 size={13} />
+                  Clear
+                </button>
+              )}
             </div>
           </div>
 
-          {messages.length > 0 && (
-            <button
-              type="button"
-              onClick={onClearHistory}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md text-ink-muted hover:text-status-danger hover:bg-surface-low transition-colors cursor-pointer"
-            >
-              <Trash2 size={13} />
-              Clear history
-            </button>
+          {showRoleDrawer && (
+            <div className="rounded-md border border-outline bg-surface-low p-3.5 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-ink-secondary mb-1">
+                    Gemini Model
+                  </label>
+                  <select
+                    value={model}
+                    onChange={(e) => onModelChange(e.target.value as ChatModelId)}
+                    className="w-full px-3 py-1.5 text-xs rounded-md border border-outline bg-surface text-ink focus:outline-none focus:ring-2 focus:ring-ocean"
+                  >
+                    {MODEL_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label} — {opt.detail}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-ink-secondary mb-1">
+                    System Role Preset
+                  </label>
+                  <select
+                    value={rolePreset}
+                    onChange={(e) => onRolePresetChange(e.target.value as AgentRolePreset)}
+                    className="w-full px-3 py-1.5 text-xs rounded-md border border-outline bg-surface text-ink focus:outline-none focus:ring-2 focus:ring-ocean"
+                  >
+                    {ROLE_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {rolePreset === "custom" && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-ink-secondary mb-1">
+                    Custom System Instruction
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={customInstruction}
+                    onChange={(e) => onCustomInstructionChange(e.target.value)}
+                    placeholder="Define how the assistant should coach or evaluate you (e.g., Act as a staff backend engineer reviewing my database projects)..."
+                    className="w-full px-3 py-2 text-xs rounded-md border border-outline bg-surface text-ink focus:outline-none focus:ring-2 focus:ring-ocean resize-none"
+                  />
+                </div>
+              )}
+            </div>
           )}
         </div>
 
@@ -133,7 +242,7 @@ export function AgentView({
                 Plan your next move with full context
               </h3>
               <p className="text-sm text-ink-secondary mt-2 mb-6 leading-relaxed">
-                Ask anything about your career direction, skill gaps, project ideas, or upcoming applications. I can also propose actions you can save directly to your workspace.
+                Ask anything about your career direction, skill gaps, project ideas, or upcoming applications. Switch roles or models anytime above.
               </p>
               <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left">
                 {STARTER_PROMPTS.map((prompt) => (
@@ -250,6 +359,26 @@ export function AgentView({
 
       {/* Right Context Sidebar */}
       <div className="lg:col-span-4 space-y-4">
+        <div className="rounded-lg border border-outline bg-surface p-5 space-y-3">
+          <h3 className="font-display text-sm font-semibold text-ink">
+            Active configuration
+          </h3>
+          <div className="divide-y divide-divider text-xs">
+            <div className="py-2 flex items-center justify-between gap-2">
+              <span className="text-ink-secondary">Model</span>
+              <span className="font-mono font-semibold text-electric-text">
+                {model}
+              </span>
+            </div>
+            <div className="py-2 flex items-center justify-between gap-2">
+              <span className="text-ink-secondary">System role</span>
+              <span className="font-medium text-ink">
+                {ROLE_OPTIONS.find((r) => r.id === rolePreset)?.label || "Career Coach"}
+              </span>
+            </div>
+          </div>
+        </div>
+
         <div className="rounded-lg border border-outline bg-surface p-5 space-y-3">
           <h3 className="font-display text-sm font-semibold text-ink">
             Connected workspace context

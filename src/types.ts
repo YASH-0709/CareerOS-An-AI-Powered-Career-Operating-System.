@@ -8,7 +8,18 @@ export type ModuleId =
   | "Professional Identity"
   | "Internships & Jobs"
   | "AI Career Agent"
+  | "AI Voice & Decision Lab"
+  | "3D Career Studio"
   | "Google Workspace";
+
+export type ChatModelId = "gemini-4-hydrogen" | "gemini-3.1-flash-lite";
+
+export type AgentRolePreset =
+  | "coach"
+  | "interviewer"
+  | "reviewer"
+  | "strategist"
+  | "custom";
 
 export interface User {
   id: number;
@@ -16,11 +27,20 @@ export interface User {
   email: string;
 }
 
+export interface SkillEvidenceItem {
+  id: string;
+  title: string;
+  url: string;
+  kind: "project" | "certification";
+}
+
 export interface Profile {
   headline: string;
   degree: string;
   institution: string;
   skills: string[];
+  skillProficiencies?: Record<string, number>;
+  skillEvidence?: Record<string, SkillEvidenceItem[]>;
   interests: string[];
   bio: string;
   location: string;
@@ -62,6 +82,16 @@ export interface LearningItem {
   provider: string;
   progress: number;
   url: string;
+}
+
+export interface LearningHistoryPoint {
+  id: number;
+  learning_id: number | null;
+  course_title: string;
+  progress: number;
+  avg_progress: number;
+  skill_proficiency: number;
+  recorded_at: string;
 }
 
 export interface DashboardSummary {

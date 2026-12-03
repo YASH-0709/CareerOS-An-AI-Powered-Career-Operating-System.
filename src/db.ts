@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS profiles (
   degree TEXT DEFAULT '',
   institution TEXT DEFAULT '',
   skills TEXT DEFAULT '[]',
+  skill_proficiencies TEXT DEFAULT '{}',
+  skill_evidence TEXT DEFAULT '{}',
   interests TEXT DEFAULT '[]',
   bio TEXT DEFAULT '',
   location TEXT DEFAULT '',
@@ -68,6 +70,16 @@ CREATE TABLE IF NOT EXISTS learning (
   progress INTEGER DEFAULT 0,
   url TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS learning_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  learning_id INTEGER,
+  course_title TEXT DEFAULT '',
+  progress INTEGER DEFAULT 0,
+  avg_progress INTEGER DEFAULT 0,
+  skill_proficiency INTEGER DEFAULT 0,
+  recorded_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS conversations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -83,6 +95,14 @@ if (!taskColumns.some((col) => col.name === "completed_at")) {
   db.exec(
     "UPDATE tasks SET completed_at = COALESCE(NULLIF(created_at, ''), CURRENT_TIMESTAMP) WHERE status = 'Completed' AND (completed_at IS NULL OR completed_at = '')"
   );
+}
+
+const profileColumns = db.prepare("PRAGMA table_info(profiles)").all() as Array<{ name: string }>;
+if (!profileColumns.some((col) => col.name === "skill_proficiencies")) {
+  db.exec("ALTER TABLE profiles ADD COLUMN skill_proficiencies TEXT DEFAULT '{}'");
+}
+if (!profileColumns.some((col) => col.name === "skill_evidence")) {
+  db.exec("ALTER TABLE profiles ADD COLUMN skill_evidence TEXT DEFAULT '{}'");
 }
 
 export default db;

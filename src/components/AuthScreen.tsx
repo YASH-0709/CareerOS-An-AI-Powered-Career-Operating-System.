@@ -11,7 +11,9 @@ import {
   Target,
 } from "lucide-react";
 import { request, setAuthToken } from "../api";
+import { googleSignIn } from "../firebase";
 import type { User } from "../types";
+import { GoogleSignInButton } from "./GoogleSignInButton";
 
 interface AuthScreenProps {
   onAuth: (user: User) => void;
@@ -58,6 +60,7 @@ export function AuthScreen({ onAuth, dark, onToggleTheme }: AuthScreenProps) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   const emailInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -104,6 +107,28 @@ export function AuthScreen({ onAuth, dark, onToggleTheme }: AuthScreenProps) {
       setError(err instanceof Error ? err.message : "Could not launch demo workspace.");
     } finally {
       setDemoBusy(false);
+    }
+  }
+
+  async function handleGoogleAuth() {
+    setError("");
+    setGoogleBusy(true);
+    try {
+      const fbResult = await googleSignIn();
+      if (!fbResult) {
+        throw new Error("Google sign-in was cancelled.");
+      }
+      const idToken = await fbResult.user.getIdToken();
+      const data = await request<{ token: string; user: User }>("/auth/firebase", {
+        method: "POST",
+        body: JSON.stringify({ idToken }),
+      });
+      setAuthToken(data.token);
+      onAuth(data.user);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not sign in with Google.");
+    } finally {
+      setGoogleBusy(false);
     }
   }
 
@@ -482,21 +507,31 @@ export function AuthScreen({ onAuth, dark, onToggleTheme }: AuthScreenProps) {
 
           <div className="my-5 flex items-center gap-3">
             <div className="h-px flex-1 bg-divider" />
-            <span className="text-xs text-ink-muted">or explore immediately</span>
+            <span className="text-xs text-ink-muted">or continue with</span>
             <div className="h-px flex-1 bg-divider" />
           </div>
 
-          <button
-            type="button"
-            onClick={handleDemoWorkspace}
-            disabled={busy || demoBusy}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-md border border-outline bg-surface-low hover:bg-surface-muted text-ink disabled:opacity-60 transition-colors cursor-pointer"
-          >
-            <Sparkles size={15} className="text-electric-text" />
-            {demoBusy
-              ? "Setting up workspace..."
-              : "Launch interactive student demo"}
-          </button>
+          <div className="space-y-3">
+            <div className="flex justify-center">
+              <GoogleSignInButton
+                onClick={handleGoogleAuth}
+                disabled={busy || demoBusy || googleBusy}
+                label={googleBusy ? "Connecting Google..." : "Continue with Google"}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleDemoWorkspace}
+              disabled={busy || demoBusy || googleBusy}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-md border border-outline bg-surface-low hover:bg-surface-muted text-ink disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              <Sparkles size={15} className="text-electric-text" />
+              {demoBusy
+                ? "Setting up workspace..."
+                : "Launch interactive student demo"}
+            </button>
+          </div>
 
           <p className="mt-6 text-center text-sm text-ink-secondary">
             {mode === "login" ? "New to CareerOS?" : "Already have an account?"}{" "}

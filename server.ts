@@ -1,10 +1,11 @@
 import "dotenv/config";
 import crypto from "crypto";
+import http from "http";
 import path from "path";
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, Type, type Content } from "@google/genai";
 import db from "./src/db.ts";
 import {
   deleteUserWorkspaceItem,
@@ -12,10 +13,12 @@ import {
   listUserWorkspaceItems,
   saveUserWorkspaceItem,
 } from "./src/db/users.ts";
+import { adminAuth } from "./src/lib/firebase-admin.ts";
 import {
   requireFirebaseAuth,
   type FirebaseAuthRequest,
 } from "./src/middleware/auth.ts";
+import { attachLiveWebSockets } from "./src/server/liveWs.ts";
 
 interface AuthedRequest extends Request {
   userId?: number;
@@ -35,6 +38,8 @@ interface ProfileRow {
   degree: string;
   institution: string;
   skills: string;
+  skill_proficiencies?: string;
+  skill_evidence?: string;
   interests: string;
   bio: string;
   location: string;
@@ -81,6 +86,17 @@ interface LearningRow {
   provider: string;
   progress: number;
   url: string;
+}
+
+interface LearningHistoryRow {
+  id: number;
+  user_id: number;
+  learning_id: number | null;
+  course_title: string;
+  progress: number;
+  avg_progress: number;
+  skill_proficiency: number;
+  recorded_at: string;
 }
 
 interface ConversationRow {
@@ -176,6 +192,72 @@ function parseJsonArray(raw: string | null | undefined): string[] {
   }
 }
 
+function parseSkillProficiencies(raw: string | null | undefined): Record<string, number> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const result: Record<string, number> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      const cleanKey = safeString(key, 60);
+      const num = Number(value);
+      if (cleanKey && Number.isFinite(num)) {
+        result[cleanKey] = Math.min(100, Math.max(0, Math.round(num)));
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+interface SanitizedEvidenceItem {
+  id: string;
+  title: string;
+  url: string;
+  kind: "project" | "certification";
+}
+
+function sanitizeEvidenceList(rawList: unknown): SanitizedEvidenceItem[] {
+  if (!Array.isArray(rawList)) return [];
+  const items: SanitizedEvidenceItem[] = [];
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const title = safeString(rec.title, 140);
+    const url = safeHttpUrl(rec.url);
+    const kind = rec.kind === "certification" ? "certification" : "project";
+    const id = safeString(rec.id, 60) || crypto.randomUUID();
+    if (title && url) {
+      items.push({ id, title, url, kind });
+    }
+    if (items.length >= 6) break;
+  }
+  return items;
+}
+
+function parseSkillEvidence(
+  raw: string | null | undefined
+): Record<string, SanitizedEvidenceItem[]> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const result: Record<string, SanitizedEvidenceItem[]> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      const cleanKey = safeString(key, 60);
+      if (!cleanKey) continue;
+      const items = sanitizeEvidenceList(value);
+      if (items.length > 0) {
+        result[cleanKey] = items;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
 function formatProfile(row: ProfileRow | undefined) {
   if (!row) {
     return {
@@ -183,6 +265,8 @@ function formatProfile(row: ProfileRow | undefined) {
       degree: "",
       institution: "",
       skills: [] as string[],
+      skillProficiencies: {} as Record<string, number>,
+      skillEvidence: {} as Record<string, SanitizedEvidenceItem[]>,
       interests: [] as string[],
       bio: "",
       location: "",
@@ -193,6 +277,8 @@ function formatProfile(row: ProfileRow | undefined) {
     degree: row.degree || "",
     institution: row.institution || "",
     skills: parseJsonArray(row.skills),
+    skillProficiencies: parseSkillProficiencies(row.skill_proficiencies),
+    skillEvidence: parseSkillEvidence(row.skill_evidence),
     interests: parseJsonArray(row.interests),
     bio: row.bio || "",
     location: row.location || "",
@@ -235,6 +321,26 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+let cachedDecisionsClient: GoogleGenAI | null = null;
+function getDecisionsClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY is not configured in server environment secrets.");
+  }
+  if (!cachedDecisionsClient) {
+    cachedDecisionsClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: "v1beta",
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+  }
+  return cachedDecisionsClient;
+}
+
 function buildUserContext(userId: number) {
   const user = db.prepare("SELECT id, name, email FROM users WHERE id = ?").get(userId) as
     | { id: number; name: string; email: string }
@@ -268,12 +374,39 @@ function buildUserContext(userId: number) {
 
 function seedStarterWorkspace(userId: number) {
   db.prepare(
-    `UPDATE profiles SET headline = ?, degree = ?, institution = ?, skills = ?, interests = ?, bio = ?, location = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`
+    `UPDATE profiles SET headline = ?, degree = ?, institution = ?, skills = ?, skill_proficiencies = ?, skill_evidence = ?, interests = ?, bio = ?, location = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`
   ).run(
     "Computer Science Sophomore · Full-Stack & Applied AI Builder",
     "B.Tech Computer Science",
     "State Institute of Technology",
     JSON.stringify(["Python", "TypeScript", "React", "SQL", "Git"]),
+    JSON.stringify({ Python: 85, TypeScript: 80, React: 78, SQL: 72, Git: 84 }),
+    JSON.stringify({
+      Python: [
+        {
+          id: "seed-py-cert",
+          title: "CS50 Web Programming with Python & JS",
+          url: "https://cs50.harvard.edu/web/",
+          kind: "certification",
+        },
+      ],
+      TypeScript: [
+        {
+          id: "seed-ts-proj",
+          title: "CampusLab Equipment Scheduler Repo",
+          url: "https://github.com/example/campuslab",
+          kind: "project",
+        },
+      ],
+      React: [
+        {
+          id: "seed-react-proj",
+          title: "CampusLab Equipment Scheduler Repo",
+          url: "https://github.com/example/campuslab",
+          kind: "project",
+        },
+      ],
+    }),
     JSON.stringify(["Applied AI", "Developer Tools", "Product Engineering"]),
     "Building practical software projects that solve everyday student and developer problems while preparing for summer engineering internships.",
     "Bengaluru, India",
@@ -298,9 +431,21 @@ function seedStarterWorkspace(userId: number) {
   const insertLearning = db.prepare(
     "INSERT INTO learning (user_id, title, provider, progress, url) VALUES (?, ?, ?, ?, ?)"
   );
-  insertLearning.run(userId, "CS50 Web Programming with Python & JavaScript", "HarvardX", 85, "https://cs50.harvard.edu/web/");
-  insertLearning.run(userId, "Applied Machine Learning Foundations", "Coursera", 45, "https://www.coursera.org/");
-  insertLearning.run(userId, "System Design & SQL Indexing Patterns", "Self-study", 30, "");
+  const cs50 = insertLearning.run(userId, "CS50 Web Programming with Python & JavaScript", "HarvardX", 85, "https://cs50.harvard.edu/web/");
+  const ml = insertLearning.run(userId, "Applied Machine Learning Foundations", "Coursera", 45, "https://www.coursera.org/");
+  const sys = insertLearning.run(userId, "System Design & SQL Indexing Patterns", "Self-study", 30, "");
+
+  const daysAgoIso = (days: number) =>
+    new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+  const insertHistory = db.prepare(
+    "INSERT INTO learning_history (user_id, learning_id, course_title, progress, avg_progress, skill_proficiency, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  );
+  insertHistory.run(userId, Number(cs50.lastInsertRowid), "CS50 Web Programming with Python & JavaScript", 25, 25, 62, daysAgoIso(35));
+  insertHistory.run(userId, Number(cs50.lastInsertRowid), "CS50 Web Programming with Python & JavaScript", 55, 40, 68, daysAgoIso(26));
+  insertHistory.run(userId, Number(ml.lastInsertRowid), "Applied Machine Learning Foundations", 20, 42, 71, daysAgoIso(18));
+  insertHistory.run(userId, Number(cs50.lastInsertRowid), "CS50 Web Programming with Python & JavaScript", 85, 53, 75, daysAgoIso(11));
+  insertHistory.run(userId, Number(sys.lastInsertRowid), "System Design & SQL Indexing Patterns", 30, 45, 77, daysAgoIso(5));
+  insertHistory.run(userId, Number(ml.lastInsertRowid), "Applied Machine Learning Foundations", 45, 53, 80, daysAgoIso(0));
 
   const insertProject = db.prepare(
     "INSERT INTO projects (user_id, title, description, tech_stack, link, status) VALUES (?, ?, ?, ?, ?, ?)"
@@ -332,6 +477,7 @@ function seedStarterWorkspace(userId: number) {
 
 async function startServer() {
   const app = express();
+  app.use("/api/audio/transcribe", express.json({ limit: "25mb" }));
   app.use(express.json({ limit: "1mb" }));
 
   // --- Auth Routes ---
@@ -415,6 +561,43 @@ async function startServer() {
     });
   });
 
+  app.post("/api/auth/firebase", async (req: Request, res: Response) => {
+    const idToken = typeof req.body?.idToken === "string" ? req.body.idToken.trim() : "";
+    if (!idToken) {
+      res.status(400).json({ error: "Firebase ID token is required." });
+      return;
+    }
+
+    try {
+      const decoded = await adminAuth.verifyIdToken(idToken);
+      const email = safeString(decoded.email || `${decoded.uid}@firebase.careeros`, 160).toLowerCase();
+      const fallbackName = email.split("@")[0] || "Student";
+      const displayName = safeString(decoded.name, 100) || fallbackName;
+
+      let user = db
+        .prepare("SELECT id, name, email FROM users WHERE email = ?")
+        .get(email) as { id: number; name: string; email: string } | undefined;
+
+      if (!user) {
+        const randomPassword = crypto.randomBytes(24).toString("hex");
+        const passwordHash = hashPassword(randomPassword);
+        const result = db
+          .prepare("INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)")
+          .run(displayName, email, passwordHash);
+        const newUserId = Number(result.lastInsertRowid);
+        db.prepare("INSERT INTO profiles (user_id) VALUES (?)").run(newUserId);
+        seedStarterWorkspace(newUserId);
+        user = { id: newUserId, name: displayName, email };
+      }
+
+      const token = signToken(user.id);
+      res.json({ token, user });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not verify Google sign-in token.";
+      res.status(401).json({ error: msg });
+    }
+  });
+
   // --- Profile & Me ---
   app.get("/api/me", requireAuth, (req: AuthedRequest, res: Response) => {
     const user = db
@@ -438,15 +621,40 @@ async function startServer() {
     const interests = Array.isArray(req.body?.interests)
       ? req.body.interests.map((s: unknown) => safeString(s, 60)).filter(Boolean).slice(0, 30)
       : [];
+    const rawProf = req.body?.skillProficiencies;
+    const skillProficiencies: Record<string, number> = {};
+    if (rawProf && typeof rawProf === "object" && !Array.isArray(rawProf)) {
+      for (const skill of skills) {
+        const val = Number((rawProf as Record<string, unknown>)[skill]);
+        if (Number.isFinite(val)) {
+          skillProficiencies[skill] = Math.min(100, Math.max(0, Math.round(val)));
+        }
+      }
+    }
+
+    const rawEvidence = req.body?.skillEvidence;
+    const skillEvidence: Record<string, SanitizedEvidenceItem[]> = {};
+    if (rawEvidence && typeof rawEvidence === "object" && !Array.isArray(rawEvidence)) {
+      for (const skill of skills) {
+        const items = sanitizeEvidenceList(
+          (rawEvidence as Record<string, unknown>)[skill]
+        );
+        if (items.length > 0) {
+          skillEvidence[skill] = items;
+        }
+      }
+    }
 
     db.prepare(
-      `INSERT INTO profiles (user_id, headline, degree, institution, skills, interests, bio, location, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      `INSERT INTO profiles (user_id, headline, degree, institution, skills, skill_proficiencies, skill_evidence, interests, bio, location, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
        ON CONFLICT(user_id) DO UPDATE SET
          headline = excluded.headline,
          degree = excluded.degree,
          institution = excluded.institution,
          skills = excluded.skills,
+         skill_proficiencies = excluded.skill_proficiencies,
+         skill_evidence = excluded.skill_evidence,
          interests = excluded.interests,
          bio = excluded.bio,
          location = excluded.location,
@@ -457,13 +665,33 @@ async function startServer() {
       degree,
       institution,
       JSON.stringify(skills),
+      JSON.stringify(skillProficiencies),
+      JSON.stringify(skillEvidence),
       JSON.stringify(interests),
       bio,
       location
     );
 
     const updated = db.prepare("SELECT * FROM profiles WHERE user_id = ?").get(req.userId) as ProfileRow;
-    res.json(formatProfile(updated));
+    const formatted = formatProfile(updated);
+
+    const skillValues = Object.values(formatted.skillProficiencies || {});
+    if (skillValues.length > 0) {
+      const avgSkill = Math.round(
+        skillValues.reduce((sum, v) => sum + v, 0) / skillValues.length
+      );
+      const latestHistory = db
+        .prepare("SELECT id FROM learning_history WHERE user_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 1")
+        .get(req.userId) as { id: number } | undefined;
+      if (latestHistory) {
+        db.prepare("UPDATE learning_history SET skill_proficiency = ? WHERE id = ?").run(
+          avgSkill,
+          latestHistory.id
+        );
+      }
+    }
+
+    res.json(formatted);
   });
 
   // --- Dashboard ---
@@ -732,12 +960,109 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  function computeUserSkillBaseline(userId: number, avgLearningProgress: number): number {
+    const profileRow = db
+      .prepare("SELECT skills, skill_proficiencies FROM profiles WHERE user_id = ?")
+      .get(userId) as { skills?: string; skill_proficiencies?: string } | undefined;
+    const profMap = parseSkillProficiencies(profileRow?.skill_proficiencies);
+    const profVals = Object.values(profMap);
+    if (profVals.length > 0) {
+      return Math.round(profVals.reduce((a, b) => a + b, 0) / profVals.length);
+    }
+    const skills = parseJsonArray(profileRow?.skills);
+    if (skills.length > 0) {
+      return Math.min(95, Math.max(45, Math.round(52 + avgLearningProgress * 0.4)));
+    }
+    return Math.min(95, Math.max(30, Math.round(40 + avgLearningProgress * 0.5)));
+  }
+
+  function recordLearningSnapshot(
+    userId: number,
+    learningId: number | null,
+    courseTitle: string,
+    progress: number
+  ) {
+    const allItems = db
+      .prepare("SELECT progress FROM learning WHERE user_id = ?")
+      .all(userId) as Array<{ progress: number }>;
+    const avgProgress = allItems.length
+      ? Math.round(
+          allItems.reduce((sum, item) => sum + (Number(item.progress) || 0), 0) /
+            allItems.length
+        )
+      : 0;
+    const skillProficiency = computeUserSkillBaseline(userId, avgProgress);
+    const nowIso = new Date().toISOString();
+
+    const latest = db
+      .prepare(
+        "SELECT * FROM learning_history WHERE user_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 1"
+      )
+      .get(userId) as LearningHistoryRow | undefined;
+
+    if (
+      latest &&
+      learningId !== null &&
+      latest.learning_id === learningId &&
+      Date.now() - new Date(latest.recorded_at).getTime() < 2 * 60 * 1000
+    ) {
+      db.prepare(
+        "UPDATE learning_history SET course_title = ?, progress = ?, avg_progress = ?, skill_proficiency = ?, recorded_at = ? WHERE id = ?"
+      ).run(courseTitle, progress, avgProgress, skillProficiency, nowIso, latest.id);
+      return;
+    }
+
+    db.prepare(
+      "INSERT INTO learning_history (user_id, learning_id, course_title, progress, avg_progress, skill_proficiency, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).run(userId, learningId, courseTitle, progress, avgProgress, skillProficiency, nowIso);
+  }
+
   // --- Learning & Upskill ---
   app.get("/api/learning", requireAuth, (req: AuthedRequest, res: Response) => {
     const rows = db
       .prepare("SELECT * FROM learning WHERE user_id = ? ORDER BY id DESC")
       .all(req.userId);
     res.json(rows);
+  });
+
+  app.get("/api/learning/history", requireAuth, (req: AuthedRequest, res: Response) => {
+    const uid = req.userId!;
+    let history = db
+      .prepare(
+        "SELECT * FROM learning_history WHERE user_id = ? ORDER BY recorded_at ASC, id ASC"
+      )
+      .all(uid) as LearningHistoryRow[];
+
+    if (history.length === 0) {
+      const existingCourses = db
+        .prepare("SELECT * FROM learning WHERE user_id = ? ORDER BY id ASC")
+        .all(uid) as LearningRow[];
+
+      if (existingCourses.length > 0) {
+        const insertStmt = db.prepare(
+          "INSERT INTO learning_history (user_id, learning_id, course_title, progress, avg_progress, skill_proficiency, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        );
+        const stepCount = Math.max(3, existingCourses.length);
+        for (let idx = 0; idx < existingCourses.length; idx++) {
+          const course = existingCourses[idx];
+          const subset = existingCourses.slice(0, idx + 1);
+          const avgProg = Math.round(
+            subset.reduce((s, c) => s + (Number(c.progress) || 0), 0) / subset.length
+          );
+          const skillProf = computeUserSkillBaseline(uid, avgProg);
+          const daysBack = (stepCount - 1 - idx) * 7;
+          const recordedAt = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000).toISOString();
+          insertStmt.run(uid, course.id, course.title, course.progress, avgProg, skillProf, recordedAt);
+        }
+        history = db
+          .prepare(
+            "SELECT * FROM learning_history WHERE user_id = ? ORDER BY recorded_at ASC, id ASC"
+          )
+          .all(uid) as LearningHistoryRow[];
+      }
+    }
+
+    res.json(history);
   });
 
   app.post("/api/learning", requireAuth, (req: AuthedRequest, res: Response) => {
@@ -754,7 +1079,9 @@ async function startServer() {
     const result = db
       .prepare("INSERT INTO learning (user_id, title, provider, progress, url) VALUES (?, ?, ?, ?, ?)")
       .run(req.userId, title, provider, progress, url);
-    res.status(201).json(db.prepare("SELECT * FROM learning WHERE id = ?").get(result.lastInsertRowid));
+    const createdId = Number(result.lastInsertRowid);
+    recordLearningSnapshot(req.userId!, createdId, title, progress);
+    res.status(201).json(db.prepare("SELECT * FROM learning WHERE id = ?").get(createdId));
   });
 
   app.put("/api/learning/:id", requireAuth, (req: AuthedRequest, res: Response) => {
@@ -780,15 +1107,22 @@ async function startServer() {
       id,
       req.userId
     );
+    recordLearningSnapshot(req.userId!, id, title, progress);
     res.json(db.prepare("SELECT * FROM learning WHERE id = ?").get(id));
   });
 
   app.delete("/api/learning/:id", requireAuth, (req: AuthedRequest, res: Response) => {
     const id = Number(req.params.id);
+    const existing = db
+      .prepare("SELECT * FROM learning WHERE id = ? AND user_id = ?")
+      .get(id, req.userId) as LearningRow | undefined;
     const info = db.prepare("DELETE FROM learning WHERE id = ? AND user_id = ?").run(id, req.userId);
     if (info.changes === 0) {
       res.status(404).json({ error: "Learning item not found." });
       return;
+    }
+    if (existing) {
+      recordLearningSnapshot(req.userId!, null, `Removed ${existing.title}`, 0);
     }
     res.json({ ok: true });
   });
@@ -806,6 +1140,18 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  const CHAT_MODELS = new Set(["gemini-4-hydrogen", "gemini-3.1-flash-lite"]);
+  const ROLE_INSTRUCTIONS: Record<string, string> = {
+    coach:
+      "Act as the CareerOS AI Career Coach: give concrete, encouraging, honest career guidance tied directly to their profile, skills, projects, and roadmap.",
+    interviewer:
+      "Act as a Senior Technical & Behavioral Interviewer: probe the student's projects for architecture trade-offs, evaluate explanations candidly, and suggest stronger STAR framing.",
+    reviewer:
+      "Act as a Hiring Manager & Portfolio Reviewer: critique resume bullets, project positioning, and missing evidence with crisp, high-bar actionable edits.",
+    strategist:
+      "Act as a Learning & Skill Strategist: diagnose skill gaps, prioritize high-leverage coursework and portfolio builds, and sequence weekly execution steps.",
+  };
+
   app.post("/api/agent", requireAuth, async (req: AuthedRequest, res: Response) => {
     const message = safeString(req.body?.message, 2500);
     if (!message) {
@@ -813,48 +1159,46 @@ async function startServer() {
       return;
     }
 
+    const requestedModel = safeString(req.body?.model, 60);
+    const model = CHAT_MODELS.has(requestedModel) ? requestedModel : "gemini-4-hydrogen";
+    const rolePreset = safeString(req.body?.rolePreset, 40) || "coach";
+    const customInstruction = safeString(req.body?.customInstruction, 1500);
+
     try {
       const ai = getGeminiClient();
       const uid = req.userId!;
       const ctx = buildUserContext(uid);
 
       const history = db
-        .prepare("SELECT role, content FROM conversations WHERE user_id = ? ORDER BY id DESC LIMIT 12")
+        .prepare("SELECT role, content FROM conversations WHERE user_id = ? ORDER BY id DESC LIMIT 16")
         .all(uid) as { role: string; content: string }[];
       history.reverse();
 
       db.prepare("INSERT INTO conversations (user_id, role, content) VALUES (?, 'user', ?)").run(uid, message);
 
-      const systemInstruction = `You are the CareerOS AI Career Agent, an intelligent, practical career coach connecting all 8 building blocks of a student's journey:
-1. Discover (strengths & career directions)
-2. Roadmap (concrete milestones & next tasks)
-3. Learn & Upskill (courses & skills)
-4. Build & Showcase (portfolio projects)
-5. Opportunities (hackathons, scholarships, programs)
-6. Professional Identity (profile, bio, positioning)
-7. Internships & Jobs (resume evidence, interview prep, applications)
-8. Connected Career Strategy
+      const activeRoleDirective =
+        rolePreset === "custom" && customInstruction
+          ? customInstruction
+          : ROLE_INSTRUCTIONS[rolePreset] || ROLE_INSTRUCTIONS.coach;
 
-You have direct read access to this student's live CareerOS workspace state:
+      const systemInstruction = `${activeRoleDirective}
+
+You have direct read access to this student's live CareerOS workspace state across all modules (Discover, Roadmap, Learn & Upskill, Build & Showcase, Opportunities, Professional Identity, Internships & Jobs):
 ${JSON.stringify(ctx, null, 2)}
 
 Guidelines:
-- Give concrete, specific, encouraging, and honest career guidance tailored directly to their profile, skills, projects, learning progress, and saved opportunities.
 - Reference their existing projects, skills, or roadmap tasks naturally so everything feels connected.
 - Keep your response clear, structured, and actionable without empty fluff.
 - When helpful, include up to 3 concrete suggested actions (roadmap tasks, learning items, project ideas, or opportunity ideas) in the structured suggestedActions array so the student can save them directly into their workspace with one click.`;
 
-      const conversationHistoryText = history
-        .map((h) => `${h.role === "user" ? "Student" : "CareerOS Agent"}: ${h.content}`)
-        .join("\n\n");
+      const chatHistory: Content[] = history.map((h) => ({
+        role: h.role === "assistant" ? "model" : "user",
+        parts: [{ text: h.content }],
+      }));
 
-      const fullPrompt = conversationHistoryText
-        ? `Previous conversation:\n${conversationHistoryText}\n\nStudent's new message:\n${message}`
-        : message;
-
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: fullPrompt,
+      const chat = ai.chats.create({
+        model,
+        history: chatHistory,
         config: {
           systemInstruction,
           responseMimeType: "application/json",
@@ -896,6 +1240,8 @@ Guidelines:
         },
       });
 
+      const response = await chat.sendMessage({ message });
+
       const rawText = (response.text || "").trim();
       let parsed: { answer: string; suggestedActions?: Array<{ resource: string; label: string; title: string; detail?: string }> };
       try {
@@ -913,7 +1259,7 @@ Guidelines:
 
       db.prepare("INSERT INTO conversations (user_id, role, content) VALUES (?, 'assistant', ?)").run(uid, answer);
 
-      res.json({ answer, suggestedActions });
+      res.json({ answer, suggestedActions, model });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to generate response from AI Career Agent.";
       const status = msg.includes("GEMINI_API_KEY") ? 503 : 500;
@@ -1113,6 +1459,273 @@ Guidelines:
     }
   });
 
+  // --- Audio Transcription (Pre-recorded / Uploaded via gemini-3.5-transcribe) ---
+  app.post("/api/audio/transcribe", requireAuth, async (req: AuthedRequest, res: Response) => {
+    const audioBase64 = typeof req.body?.audioBase64 === "string" ? req.body.audioBase64.trim() : "";
+    const rawMime = safeString(req.body?.mimeType, 80).toLowerCase() || "audio/mp3";
+    const promptText =
+      safeString(req.body?.prompt, 300) ||
+      "Transcribe this audio accurately with clear punctuation and paragraph breaks.";
+
+    if (!audioBase64) {
+      res.status(400).json({ error: "Please upload or record an audio file to transcribe." });
+      return;
+    }
+
+    const allowedAudioMime =
+      rawMime.startsWith("audio/") || rawMime === "video/webm" || rawMime === "application/ogg";
+    if (!allowedAudioMime) {
+      res.status(400).json({ error: "Unsupported audio format. Use MP3, WAV, WebM, OGG, or M4A." });
+      return;
+    }
+
+    try {
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model: "gemini-3.5-transcribe",
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: rawMime,
+                data: audioBase64,
+              },
+            },
+            { text: promptText },
+          ],
+        },
+      });
+
+      res.json({ transcript: (response.text || "").trim() });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Audio transcription failed.";
+      const status = msg.includes("GEMINI_API_KEY") ? 503 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  // --- Decisions API (Sort, Score & Decide via gemini-decision-1) ---
+  app.post("/api/decisions/evaluate", requireAuth, async (req: AuthedRequest, res: Response) => {
+    const inputText = safeString(req.body?.inputText, 12000);
+    const preset = safeString(req.body?.preset, 40) || "project_readiness";
+
+    if (!inputText) {
+      res.status(400).json({ error: "Please provide text or workspace details to evaluate." });
+      return;
+    }
+
+    type DecisionQuestionMap = Record<
+      string,
+      | {
+          type: "noul";
+          instructions: string;
+          criteria?: { true_description: string; false_description: string };
+        }
+      | {
+          type: "choice";
+          instructions: string;
+          criteria: Record<string, string>;
+        }
+      | {
+          type: "score";
+          instructions: string;
+          criteria: string[];
+        }
+    >;
+
+    let questions: DecisionQuestionMap = {};
+
+    if (preset === "project_readiness") {
+      questions = {
+        has_clear_problem_and_outcome: {
+          type: "noul",
+          instructions: "Does the submission clearly explain a real problem solved and concrete outcome?",
+          criteria: {
+            true_description: "States both a concrete problem/use-case and a clear outcome or capability.",
+            false_description: "Vague description, buzzwords only, or missing what the project actually achieves.",
+          },
+        },
+        recommended_track: {
+          type: "choice",
+          instructions: "Which engineering career track does this work align with most strongly?",
+          criteria: {
+            fullstack_web: "Web apps, React/TypeScript UIs, APIs, and databases.",
+            applied_ai_ml: "LLM workflows, ML models, data pipelines, or AI tooling.",
+            backend_systems: "Distributed systems, storage engines, infrastructure, or high-scale APIs.",
+            data_analytics: "Dashboards, SQL analytics, experimentation, or business intelligence.",
+            other: "Work primarily outside these four software tracks.",
+          },
+        },
+        portfolio_strength: {
+          type: "score",
+          instructions: "Rate the portfolio readiness of this project description for technical internship applications.",
+          criteria: [
+            "Early idea: lacks technical stack or clear deliverables.",
+            "Basic build: working concept but thin technical depth or verification.",
+            "Solid project: clear stack, execution details, and user-facing value.",
+            "Interview-ready showcase: compelling technical depth, measurable impact, and clarity.",
+          ],
+        },
+      };
+    } else if (preset === "resume_bullet") {
+      questions = {
+        action_and_impact_present: {
+          type: "noul",
+          instructions: "Does this bullet pair a strong engineering action with verifiable technical scope or impact?",
+          criteria: {
+            true_description: "Uses specific technical actions plus concrete scope, scale, or outcome.",
+            false_description: "Generic duty statement or missing concrete outcome.",
+          },
+        },
+        resume_category: {
+          type: "choice",
+          instructions: "Which primary resume competency does this bullet demonstrate best?",
+          criteria: {
+            system_architecture: "Designing APIs, schemas, reliability, or scaling.",
+            product_execution: "Shipping user-facing features and UX workflows.",
+            ai_automation: "Building intelligent features, models, or automation pipelines.",
+            collaboration_leadership: "Mentoring, cross-team delivery, or open-source coordination.",
+          },
+        },
+        bullet_impact_score: {
+          type: "score",
+          instructions: "Rate the overall strength of this resume bullet for top tech recruiting screens.",
+          criteria: [
+            "Weak: passive wording with no specific tech or result.",
+            "Fair: mentions tools used, but lacks clear impact.",
+            "Strong: specific technical action and clear functional result.",
+            "Exceptional: crisp action verb, clear architecture/tools, and compelling impact.",
+          ],
+        },
+      };
+    } else if (preset === "opportunity_fit") {
+      const uid = req.userId!;
+      const ctx = buildUserContext(uid);
+      const profileSummary = JSON.stringify({
+        headline: ctx.profile.headline,
+        degree: ctx.profile.degree,
+        skills: ctx.profile.skills,
+        projects: ctx.projects.map((p) => ({ title: p.title, tech_stack: p.tech_stack })),
+      });
+      questions = {
+        strong_skill_match: {
+          type: "noul",
+          instructions: `Given the student profile (${profileSummary}), is the student already a competitive match for this opportunity?`,
+          criteria: {
+            true_description: "Core required skills align closely with the student's listed skills and projects.",
+            false_description: "Major foundational gaps exist relative to the student's profile.",
+          },
+        },
+        application_priority: {
+          type: "choice",
+          instructions: `Based on the student's profile (${profileSummary}), how should they prioritize this opportunity?`,
+          criteria: {
+            apply_immediately: "Strong match today; apply right away.",
+            upskill_then_apply: "Promising stretch role; close 1-2 skill gaps first.",
+            networking_exploratory: "Worth exploring via contacts or info session.",
+            skip_misaligned: "Poor fit with current goals and skills.",
+          },
+        },
+        readiness_score: {
+          type: "score",
+          instructions: `Rate how well the student's current profile (${profileSummary}) aligns with this opportunity.`,
+          criteria: [
+            "Low match: minimal overlap with current skills.",
+            "Partial match: transferable skills present, key domain gaps remain.",
+            "Good match: solid overlap across core stack and projects.",
+            "Ideal match: directly fits the student's skills, projects, and trajectory.",
+          ],
+        },
+      };
+    } else if (preset === "custom") {
+      const custom = req.body?.custom as
+        | {
+            yesNoQuestion?: string;
+            choiceQuestion?: string;
+            choiceOptions?: Array<{ id?: string; description?: string }>;
+            scoreQuestion?: string;
+            scoreLevels?: string[];
+          }
+        | undefined;
+
+      const qMap: DecisionQuestionMap = {};
+      const yesNo = safeString(custom?.yesNoQuestion, 240);
+      if (yesNo) {
+        qMap.custom_yes_no = {
+          type: "noul",
+          instructions: yesNo,
+        };
+      }
+
+      const choiceInst = safeString(custom?.choiceQuestion, 240);
+      const rawOpts = Array.isArray(custom?.choiceOptions) ? custom.choiceOptions : [];
+      const criteriaMap: Record<string, string> = {};
+      for (const opt of rawOpts.slice(0, 10)) {
+        const cleanKey = safeString(opt?.id, 48).replace(/[^A-Za-z0-9_-]/g, "_");
+        if (cleanKey) {
+          criteriaMap[cleanKey] = safeString(opt?.description, 200);
+        }
+      }
+      if (choiceInst && Object.keys(criteriaMap).length >= 2) {
+        qMap.custom_choice = {
+          type: "choice",
+          instructions: choiceInst,
+          criteria: criteriaMap,
+        };
+      }
+
+      const scoreInst = safeString(custom?.scoreQuestion, 240);
+      const levels = Array.isArray(custom?.scoreLevels)
+        ? custom.scoreLevels.map((l) => safeString(l, 180)).filter(Boolean).slice(0, 10)
+        : [];
+      if (scoreInst && levels.length >= 2) {
+        qMap.custom_score = {
+          type: "score",
+          instructions: scoreInst,
+          criteria: levels,
+        };
+      }
+
+      if (Object.keys(qMap).length === 0) {
+        res.status(400).json({
+          error:
+            "Provide at least one custom Yes/No question, a Choice question (2+ options), or a Rubric score (2+ levels).",
+        });
+        return;
+      }
+      questions = qMap;
+    } else {
+      res.status(400).json({ error: "Unsupported decision evaluation preset." });
+      return;
+    }
+
+    try {
+      const decisionsAi = getDecisionsClient();
+      const result = await decisionsAi.decisions.create({
+        model: "gemini-decision-1",
+        input: inputText,
+        questions,
+      });
+
+      if (!result.answers) {
+        res.status(400).json({
+          error: "Evaluation could not be completed for this input.",
+          promptFeedback: result.prompt_feedback || null,
+        });
+        return;
+      }
+
+      res.json({
+        answers: result.answers,
+        usage: result.usage || null,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Decisions evaluation failed.";
+      const status = msg.includes("GEMINI_API_KEY") ? 503 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
   // --- Vite / Static Serving ---
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
@@ -1129,7 +1742,15 @@ Guidelines:
   }
 
   const PORT = Number(process.env.PORT) || 3000;
-  app.listen(PORT, "0.0.0.0", () => {
+  const httpServer = http.createServer(app);
+  attachLiveWebSockets({
+    httpServer,
+    verifyToken,
+    userExists: (userId: number) =>
+      Boolean(db.prepare("SELECT id FROM users WHERE id = ?").get(userId)),
+  });
+
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`CareerOS server listening on http://localhost:${PORT}`);
   });
 }

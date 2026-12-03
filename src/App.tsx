@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
+  AudioLines,
+  Box,
   BriefcaseBusiness,
   Check,
   Compass,
@@ -19,8 +21,10 @@ import {
   X,
 } from "lucide-react";
 import { clearAuthToken, request } from "./api";
+import { googleSignOut } from "./firebase";
 import { AgentView } from "./components/AgentView";
 import { AuthScreen } from "./components/AuthScreen";
+import { Career3DStudioView } from "./components/Career3DStudioView";
 import { DiscoverView } from "./components/DiscoverView";
 import { IdentityView } from "./components/IdentityView";
 import { ItemModal } from "./components/ItemModal";
@@ -30,10 +34,14 @@ import { OpportunitiesView } from "./components/OpportunitiesView";
 import { OverviewView } from "./components/OverviewView";
 import { ProjectsView } from "./components/ProjectsView";
 import { RoadmapView } from "./components/RoadmapView";
+import { VoiceDecisionLabView } from "./components/VoiceDecisionLabView";
 import { WorkspaceView } from "./components/WorkspaceView";
 import type {
+  AgentRolePreset,
+  ChatModelId,
   ConversationMessage,
   DashboardSummary,
+  LearningHistoryPoint,
   LearningItem,
   ModalState,
   ModuleId,
@@ -59,6 +67,8 @@ const MODULES: Array<{
   { id: "Professional Identity", icon: UserRound },
   { id: "Internships & Jobs", icon: BriefcaseBusiness },
   { id: "AI Career Agent", icon: Sparkles },
+  { id: "AI Voice & Decision Lab", icon: AudioLines },
+  { id: "3D Career Studio", icon: Box },
   { id: "Google Workspace", icon: Globe },
 ];
 
@@ -72,6 +82,10 @@ const SUBTITLES: Record<ModuleId, string> = {
   "Professional Identity": "Shape your headline, bio, skills, and resume evidence.",
   "Internships & Jobs": "Prepare applications, practice interviews, and track roles.",
   "AI Career Agent": "A career coach connected to your entire workspace.",
+  "AI Voice & Decision Lab":
+    "Real-time voice practice, live speech translation, audio transcription, and rubric evaluation.",
+  "3D Career Studio":
+    "Interactive 3D Career Observatory visualizing your projects, skill proficiencies, and milestones.",
   "Google Workspace": "Connect Google Meet, Contacts, Classroom, and Firebase Cloud Notes.",
 };
 
@@ -80,6 +94,8 @@ const EMPTY_PROFILE: Profile = {
   degree: "",
   institution: "",
   skills: [],
+  skillProficiencies: {},
+  skillEvidence: {},
   interests: [],
   bio: "",
   location: "",
@@ -109,6 +125,7 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [learning, setLearning] = useState<LearningItem[]>([]);
+  const [learningHistory, setLearningHistory] = useState<LearningHistoryPoint[]>([]);
   const [dash, setDash] = useState<DashboardSummary>(EMPTY_DASH);
   const [loading, setLoading] = useState(false);
 
@@ -118,6 +135,9 @@ export default function App() {
   const [agentMessages, setAgentMessages] = useState<ConversationMessage[]>([]);
   const [agentInput, setAgentInput] = useState("");
   const [agentBusy, setAgentBusy] = useState(false);
+  const [agentModel, setAgentModel] = useState<ChatModelId>("gemini-4-hydrogen");
+  const [agentRolePreset, setAgentRolePreset] = useState<AgentRolePreset>("coach");
+  const [agentCustomInstruction, setAgentCustomInstruction] = useState("");
 
   useEffect(() => {
     const root = document.documentElement;
@@ -145,13 +165,14 @@ export default function App() {
   async function loadWorkspace() {
     setLoading(true);
     try {
-      const [me, d, t, p, o, l, conv] = await Promise.all([
+      const [me, d, t, p, o, l, lh, conv] = await Promise.all([
         request<{ user: User; profile: Profile }>("/me"),
         request<DashboardSummary>("/dashboard"),
         request<Task[]>("/tasks"),
         request<Project[]>("/projects"),
         request<Opportunity[]>("/opportunities"),
         request<LearningItem[]>("/learning"),
+        request<LearningHistoryPoint[]>("/learning/history"),
         request<ConversationMessage[]>("/conversations"),
       ]);
       setProfile(me.profile);
@@ -160,6 +181,7 @@ export default function App() {
       setProjects(p);
       setOpportunities(o);
       setLearning(l);
+      setLearningHistory(lh);
       setAgentMessages(conv);
     } catch (err: unknown) {
       notify(err instanceof Error ? err.message : "Failed to load workspace.");
@@ -169,22 +191,25 @@ export default function App() {
   }
 
   async function refreshDataOnly() {
-    const [d, t, p, o, l] = await Promise.all([
+    const [d, t, p, o, l, lh] = await Promise.all([
       request<DashboardSummary>("/dashboard"),
       request<Task[]>("/tasks"),
       request<Project[]>("/projects"),
       request<Opportunity[]>("/opportunities"),
       request<LearningItem[]>("/learning"),
+      request<LearningHistoryPoint[]>("/learning/history"),
     ]);
     setDash(d);
     setTasks(t);
     setProjects(p);
     setOpportunities(o);
     setLearning(l);
+    setLearningHistory(lh);
   }
 
   function handleLogout() {
     clearAuthToken();
+    void googleSignOut().catch(() => {});
     setUser(null);
     setProfile(EMPTY_PROFILE);
     setDash(EMPTY_DASH);
@@ -192,6 +217,7 @@ export default function App() {
     setProjects([]);
     setOpportunities([]);
     setLearning([]);
+    setLearningHistory([]);
     setAgentMessages([]);
     setPage("Overview");
   }
@@ -252,8 +278,12 @@ export default function App() {
       method: "PUT",
       body: JSON.stringify({ ...item, progress }),
     });
-    const d = await request<DashboardSummary>("/dashboard");
+    const [d, lh] = await Promise.all([
+      request<DashboardSummary>("/dashboard"),
+      request<LearningHistoryPoint[]>("/learning/history"),
+    ]);
     setDash(d);
+    setLearningHistory(lh);
   }
 
   async function handleUpdateProjectStatus(project: Project, status: string) {
@@ -278,6 +308,8 @@ export default function App() {
       body: JSON.stringify(next),
     });
     setProfile(updated);
+    const lh = await request<LearningHistoryPoint[]>("/learning/history");
+    setLearningHistory(lh);
     notify("Profile saved.");
   }
 
@@ -294,7 +326,12 @@ export default function App() {
         suggestedActions?: SuggestedAction[];
       }>("/agent", {
         method: "POST",
-        body: JSON.stringify({ message }),
+        body: JSON.stringify({
+          message,
+          model: agentModel,
+          rolePreset: agentRolePreset,
+          customInstruction: agentCustomInstruction,
+        }),
       });
       setAgentMessages((prev) => [
         ...prev,
@@ -569,7 +606,10 @@ export default function App() {
                   user={user}
                   profile={profile}
                   projects={projects}
+                  learning={learning}
+                  learningHistory={learningHistory}
                   onSaveProfile={handleSaveProfile}
+                  onNavigate={setPage}
                 />
               )}
 
@@ -592,12 +632,36 @@ export default function App() {
                   messages={agentMessages}
                   input={agentInput}
                   busy={agentBusy}
+                  model={agentModel}
+                  rolePreset={agentRolePreset}
+                  customInstruction={agentCustomInstruction}
                   profile={profile}
                   dash={dash}
+                  onModelChange={setAgentModel}
+                  onRolePresetChange={setAgentRolePreset}
+                  onCustomInstructionChange={setAgentCustomInstruction}
                   onInputChange={setAgentInput}
                   onSend={handleSendAgent}
                   onClearHistory={handleClearAgentHistory}
                   onQuickAdd={handleQuickAdd}
+                />
+              )}
+
+              {page === "AI Voice & Decision Lab" && (
+                <VoiceDecisionLabView
+                  projects={projects}
+                  opportunities={opportunities}
+                  onQuickAdd={handleQuickAdd}
+                  onNotify={notify}
+                />
+              )}
+
+              {page === "3D Career Studio" && (
+                <Career3DStudioView
+                  profile={profile}
+                  projects={projects}
+                  tasks={tasks}
+                  onNavigate={setPage}
                 />
               )}
 
