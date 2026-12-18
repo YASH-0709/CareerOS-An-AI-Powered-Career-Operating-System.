@@ -931,3 +931,508 @@ export async function deletePinnedWorkspaceItem(
   }
 }
 
+// ============================================================================
+// Gmail API v1
+// ============================================================================
+export interface GmailMessageSummary {
+  id: string;
+  threadId: string;
+  snippet: string;
+  labelIds: string[];
+  subject: string;
+  from: string;
+  to: string;
+  date: string;
+  bodyText: string;
+  isUnread: boolean;
+  isStarred: boolean;
+}
+
+export interface GmailLabel {
+  id: string;
+  name: string;
+  type?: string;
+}
+
+interface GmailPayloadPart {
+  mimeType?: string;
+  body?: { data?: string };
+  parts?: GmailPayloadPart[];
+}
+
+interface RawGmailMessage {
+  id: string;
+  threadId: string;
+  labelIds?: string[];
+  snippet?: string;
+  payload?: {
+    mimeType?: string;
+    headers?: Array<{ name?: string; value?: string }>;
+    body?: { data?: string };
+    parts?: GmailPayloadPart[];
+  };
+}
+
+function decodeBase64Url(input?: string): string {
+  if (!input) return '';
+  try {
+    const base64 = input.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  } catch {
+    return '';
+  }
+}
+
+function encodeBase64Url(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function extractPlainTextFromPayload(payload?: GmailPayloadPart): string {
+  if (!payload) return '';
+  if (payload.mimeType === 'text/plain' && payload.body?.data) {
+    return decodeBase64Url(payload.body.data);
+  }
+  if (Array.isArray(payload.parts)) {
+    for (const part of payload.parts) {
+      if (part.mimeType === 'text/plain' && part.body?.data) {
+        return decodeBase64Url(part.body.data);
+      }
+    }
+    for (const part of payload.parts) {
+      const nested = extractPlainTextFromPayload(part);
+      if (nested) return nested;
+    }
+    for (const part of payload.parts) {
+      if (part.mimeType === 'text/html' && part.body?.data) {
+        const html = decodeBase64Url(part.body.data);
+        return html
+          .replace(/<style[\s\S]*?<\/style>/gi, '')
+          .replace(/<script[\s\S]*?<\/script>/gi, '')
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<\/p>/gi, '\n\n')
+          .replace(/<[^>]+>/g, '')
+          .trim();
+      }
+    }
+  }
+  if (payload.body?.data) {
+    const raw = decodeBase64Url(payload.body.data);
+    return payload.mimeType === 'text/html'
+      ? raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+      : raw;
+  }
+  return '';
+}
+
+function formatGmailMessage(raw: RawGmailMessage): GmailMessageSummary {
+  const headers = raw.payload?.headers || [];
+  const getHeader = (name: string) =>
+    headers.find((h) => (h.name || '').toLowerCase() === name.toLowerCase())?.value || '';
+  const labels = raw.labelIds || [];
+  const bodyText = extractPlainTextFromPayload(raw.payload) || raw.snippet || '';
+  return {
+    id: raw.id,
+    threadId: raw.threadId,
+    snippet: raw.snippet || '',
+    labelIds: labels,
+    subject: getHeader('Subject') || '(No subject)',
+    from: getHeader('From') || 'Unknown sender',
+    to: getHeader('To') || '',
+    date: getHeader('Date') || '',
+    bodyText,
+    isUnread: labels.includes('UNREAD'),
+    isStarred: labels.includes('STARRED'),
+  };
+}
+
+export async function listGmailLabels(accessToken: string): Promise<GmailLabel[]> {
+  const data = await workspaceFetch<{ labels?: GmailLabel[] }>(
+    'https://gmail.googleapis.com/gmail/v1/users/me/labels',
+    accessToken
+  );
+  return data.labels || [];
+}
+
+export async function getGmailMessage(
+  accessToken: string,
+  messageId: string
+): Promise<GmailMessageSummary> {
+  const raw = await workspaceFetch<RawGmailMessage>(
+    `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(
+      messageId
+    )}?format=full`,
+    accessToken
+  );
+  return formatGmailMessage(raw);
+}
+
+export async function listGmailMessages(
+  accessToken: string,
+  options: { q?: string; labelId?: string; maxResults?: number } = {}
+): Promise<GmailMessageSummary[]> {
+  const params = new URLSearchParams({
+    maxResults: String(options.maxResults ?? 15),
+  });
+  if (options.q?.trim()) params.set('q', options.q.trim());
+  if (options.labelId && options.labelId !== 'ALL') {
+    params.set('labelIds', options.labelId);
+  }
+  const listData = await workspaceFetch<{
+    messages?: Array<{ id: string; threadId: string }>;
+  }>(`https://gmail.googleapis.com/gmail/v1/users/me/messages?${params.toString()}`, accessToken);
+  const refs = listData.messages || [];
+  if (refs.length === 0) return [];
+  const details = await Promise.all(
+    refs.slice(0, 15).map((ref) =>
+      getGmailMessage(accessToken, ref.id).catch(() => null)
+    )
+  );
+  return details.filter((m): m is GmailMessageSummary => Boolean(m));
+}
+
+function buildRfc2822Message(input: {
+  to: string;
+  subject: string;
+  body: string;
+}): string {
+  const cleanTo = input.to.replace(/[\r\n]+/g, ' ').trim();
+  const cleanSubject = input.subject.replace(/[\r\n]+/g, ' ').trim();
+  const encodedSubject = /^[\x20-\x7E]*$/.test(cleanSubject)
+    ? cleanSubject
+    : `=?UTF-8?B?${btoa(String.fromCharCode(...new TextEncoder().encode(cleanSubject)))}?=`;
+  return [
+    `To: ${cleanTo}`,
+    `Subject: ${encodedSubject}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset="UTF-8"',
+    '',
+    input.body,
+  ].join('\r\n');
+}
+
+export async function sendGmailMessage(
+  accessToken: string,
+  input: { to: string; subject: string; body: string; threadId?: string }
+): Promise<{ id: string; threadId: string }> {
+  const raw = encodeBase64Url(buildRfc2822Message(input));
+  return workspaceFetch<{ id: string; threadId: string }>(
+    'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        raw,
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+      }),
+    }
+  );
+}
+
+export async function createGmailDraft(
+  accessToken: string,
+  input: { to: string; subject: string; body: string }
+): Promise<{ id: string }> {
+  const raw = encodeBase64Url(buildRfc2822Message(input));
+  return workspaceFetch<{ id: string }>(
+    'https://gmail.googleapis.com/gmail/v1/users/me/drafts',
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({ message: { raw } }),
+    }
+  );
+}
+
+export async function modifyGmailMessageLabels(
+  accessToken: string,
+  messageId: string,
+  addLabelIds: string[],
+  removeLabelIds: string[]
+): Promise<void> {
+  await workspaceFetch<Record<string, unknown>>(
+    `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(
+      messageId
+    )}/modify`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({ addLabelIds, removeLabelIds }),
+    }
+  );
+}
+
+export async function trashGmailMessage(
+  accessToken: string,
+  messageId: string
+): Promise<void> {
+  await workspaceFetch<Record<string, unknown>>(
+    `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(
+      messageId
+    )}/trash`,
+    accessToken,
+    { method: 'POST' }
+  );
+}
+
+// ============================================================================
+// Google Chat API v1
+// ============================================================================
+export interface ChatSpace {
+  name: string;
+  displayName?: string;
+  spaceType?: string;
+  type?: string;
+  spaceThreadingState?: string;
+  externalUserAllowed?: boolean;
+}
+
+export interface ChatMessage {
+  name: string;
+  text?: string;
+  formattedText?: string;
+  createTime?: string;
+  sender?: {
+    name?: string;
+    displayName?: string;
+    type?: string;
+  };
+}
+
+export async function listChatSpaces(accessToken: string): Promise<ChatSpace[]> {
+  const data = await workspaceFetch<{ spaces?: ChatSpace[] }>(
+    'https://chat.googleapis.com/v1/spaces?pageSize=50',
+    accessToken
+  );
+  return data.spaces || [];
+}
+
+export async function createChatSpace(
+  accessToken: string,
+  displayName: string,
+  spaceType: 'SPACE' | 'GROUP_CHAT' = 'SPACE'
+): Promise<ChatSpace> {
+  return workspaceFetch<ChatSpace>('https://chat.googleapis.com/v1/spaces', accessToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      displayName: displayName.trim(),
+      spaceType,
+    }),
+  });
+}
+
+export async function listChatMessages(
+  accessToken: string,
+  spaceName: string,
+  pageSize = 30
+): Promise<ChatMessage[]> {
+  const normalized = spaceName.startsWith('spaces/') ? spaceName : `spaces/${spaceName}`;
+  const data = await workspaceFetch<{ messages?: ChatMessage[] }>(
+    `https://chat.googleapis.com/v1/${normalized}/messages?pageSize=${pageSize}&orderBy=createTime%20desc`,
+    accessToken
+  );
+  return (data.messages || []).reverse();
+}
+
+export async function sendChatMessage(
+  accessToken: string,
+  spaceName: string,
+  text: string
+): Promise<ChatMessage> {
+  const normalized = spaceName.startsWith('spaces/') ? spaceName : `spaces/${spaceName}`;
+  return workspaceFetch<ChatMessage>(
+    `https://chat.googleapis.com/v1/${normalized}/messages`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }
+  );
+}
+
+export async function deleteChatMessage(
+  accessToken: string,
+  messageName: string
+): Promise<void> {
+  await workspaceFetch<Record<string, never>>(
+    `https://chat.googleapis.com/v1/${messageName}`,
+    accessToken,
+    { method: 'DELETE' }
+  );
+}
+
+// ============================================================================
+// Google Forms API v1
+// ============================================================================
+export interface GoogleFormChoiceOption {
+  value: string;
+}
+
+export interface GoogleFormItem {
+  itemId?: string;
+  title?: string;
+  description?: string;
+  questionItem?: {
+    question?: {
+      questionId?: string;
+      required?: boolean;
+      textQuestion?: { paragraph?: boolean };
+      choiceQuestion?: {
+        type?: 'RADIO' | 'CHECKBOX' | 'DROP_DOWN';
+        options?: GoogleFormChoiceOption[];
+      };
+      scaleQuestion?: {
+        low?: number;
+        high?: number;
+        lowLabel?: string;
+        highLabel?: string;
+      };
+    };
+  };
+}
+
+export interface GoogleFormDetail {
+  formId: string;
+  info?: {
+    title?: string;
+    documentTitle?: string;
+    description?: string;
+  };
+  responderUri?: string;
+  items?: GoogleFormItem[];
+}
+
+export interface GoogleFormResponseEntry {
+  responseId: string;
+  createTime?: string;
+  lastSubmittedTime?: string;
+  respondentEmail?: string;
+  answers?: Record<
+    string,
+    {
+      questionId?: string;
+      textAnswers?: { answers?: Array<{ value?: string }> };
+    }
+  >;
+}
+
+export async function listDriveForms(accessToken: string): Promise<DriveFile[]> {
+  return listDriveFiles(accessToken, {
+    mimeType: 'application/vnd.google-apps.form',
+    pageSize: 25,
+  });
+}
+
+export async function createGoogleForm(
+  accessToken: string,
+  title: string,
+  documentTitle?: string
+): Promise<GoogleFormDetail> {
+  return workspaceFetch<GoogleFormDetail>('https://forms.googleapis.com/v1/forms', accessToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      info: {
+        title: title.trim(),
+        documentTitle: (documentTitle || title).trim(),
+      },
+    }),
+  });
+}
+
+export async function getGoogleForm(
+  accessToken: string,
+  formId: string
+): Promise<GoogleFormDetail> {
+  const safeFormId = encodeURIComponent(formId.trim());
+  return workspaceFetch<GoogleFormDetail>(
+    `https://forms.googleapis.com/v1/forms/${safeFormId}`,
+    accessToken
+  );
+}
+
+export type NewFormQuestionKind = 'TEXT' | 'PARAGRAPH' | 'RADIO' | 'CHECKBOX' | 'SCALE';
+
+export async function addGoogleFormQuestion(
+  accessToken: string,
+  formId: string,
+  input: {
+    title: string;
+    kind: NewFormQuestionKind;
+    required?: boolean;
+    options?: string[];
+    index?: number;
+  }
+): Promise<void> {
+  const safeFormId = encodeURIComponent(formId.trim());
+  let question: Record<string, unknown> = { required: Boolean(input.required) };
+
+  if (input.kind === 'TEXT') {
+    question = { ...question, textQuestion: { paragraph: false } };
+  } else if (input.kind === 'PARAGRAPH') {
+    question = { ...question, textQuestion: { paragraph: true } };
+  } else if (input.kind === 'RADIO' || input.kind === 'CHECKBOX') {
+    const cleanOptions = (input.options || [])
+      .map((o) => o.trim())
+      .filter(Boolean)
+      .slice(0, 12);
+    question = {
+      ...question,
+      choiceQuestion: {
+        type: input.kind,
+        options: (cleanOptions.length > 0 ? cleanOptions : ['Option 1', 'Option 2']).map(
+          (value) => ({ value })
+        ),
+      },
+    };
+  } else if (input.kind === 'SCALE') {
+    question = {
+      ...question,
+      scaleQuestion: {
+        low: 1,
+        high: 5,
+        lowLabel: 'Low',
+        highLabel: 'High',
+      },
+    };
+  }
+
+  await workspaceFetch<Record<string, unknown>>(
+    `https://forms.googleapis.com/v1/forms/${safeFormId}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            createItem: {
+              item: {
+                title: input.title.trim(),
+                questionItem: { question },
+              },
+              location: { index: input.index ?? 0 },
+            },
+          },
+        ],
+      }),
+    }
+  );
+}
+
+export async function listGoogleFormResponses(
+  accessToken: string,
+  formId: string
+): Promise<GoogleFormResponseEntry[]> {
+  const safeFormId = encodeURIComponent(formId.trim());
+  const data = await workspaceFetch<{ responses?: GoogleFormResponseEntry[] }>(
+    `https://forms.googleapis.com/v1/forms/${safeFormId}/responses`,
+    accessToken
+  );
+  return data.responses || [];
+}

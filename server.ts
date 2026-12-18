@@ -1494,6 +1494,116 @@ Guidelines:
     }
   });
 
+  // --- Smart Email Parser (Gmail -> Opportunity/Job + Roadmap Tasks) ---
+  app.post("/api/ai/parse-email", requireAuth, async (req: AuthedRequest, res: Response) => {
+    const subject = safeString(req.body?.subject, 240);
+    const from = safeString(req.body?.from, 200);
+    const body = safeString(req.body?.body, 6000);
+
+    if (!subject && !body) {
+      res.status(400).json({ error: "Email subject or body is required to parse." });
+      return;
+    }
+
+    try {
+      const ai = getGeminiClient();
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const interaction = await ai.interactions.create({
+        model: "gemini-4-hydrogen",
+        input: `Today's date: ${todayIso}\nFrom: ${from}\nSubject: ${subject}\nBody:\n${body}`,
+        system_instruction: [
+          "Extract career-relevant structured data from this email for a student/job seeker.",
+          "Return JSON strictly matching the schema.",
+          "For opportunity.type, use exactly one of: Internship, Job, Hackathon, Competition, Scholarship, Event, Program, Other.",
+          "For opportunity.status, use exactly one of: Saved, Interested, Applied, Shortlisted, Rejected, Completed.",
+          "Use YYYY-MM-DD for dates when clearly stated, otherwise empty string.",
+          "Do not invent URLs, companies, or deadlines not present in the email.",
+          "Extract 0 to 3 concrete, actionable follow-up tasks (e.g., schedule interview, complete assessment, reply to recruiter, submit form). For task.category use exactly one of: Application, Career, Roadmap, Learning, Project.",
+        ].join(" "),
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              summary: { type: "string" },
+              opportunity: {
+                type: "object",
+                properties: {
+                  detected: { type: "boolean" },
+                  title: { type: "string" },
+                  organization: { type: "string" },
+                  type: { type: "string" },
+                  status: { type: "string" },
+                  deadline: { type: "string" },
+                  link: { type: "string" },
+                },
+                required: ["detected", "title", "organization", "type", "status", "deadline", "link"],
+              },
+              tasks: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    title: { type: "string" },
+                    category: { type: "string" },
+                    due_date: { type: "string" },
+                  },
+                  required: ["title", "category", "due_date"],
+                },
+              },
+            },
+            required: ["summary", "opportunity", "tasks"],
+          },
+        },
+        store: false,
+      });
+
+      const parsed = JSON.parse((interaction.output_text ?? "{}").trim()) as {
+        summary?: unknown;
+        opportunity?: Record<string, unknown>;
+        tasks?: Array<Record<string, unknown>>;
+      };
+      const rawOpp = parsed.opportunity || {};
+      const oppType = VALID_OPP_TYPES.has(safeString(rawOpp.type, 40))
+        ? safeString(rawOpp.type, 40)
+        : "Internship";
+      const oppStatus = VALID_OPP_STATUSES.has(safeString(rawOpp.status, 30))
+        ? safeString(rawOpp.status, 30)
+        : "Saved";
+
+      const cleanTasks = (Array.isArray(parsed.tasks) ? parsed.tasks : [])
+        .slice(0, 3)
+        .map((t) => {
+          const cat = safeString(t?.category, 30);
+          return {
+            title: safeString(t?.title, 180),
+            category: VALID_TASK_CATS.has(cat) ? cat : "Application",
+            due_date: safeString(t?.due_date, 20),
+          };
+        })
+        .filter((t) => Boolean(t.title));
+
+      res.json({
+        summary: safeString(parsed.summary, 300),
+        opportunity: {
+          detected: Boolean(rawOpp.detected),
+          title: safeString(rawOpp.title, 180) || subject,
+          organization: safeString(rawOpp.organization, 160),
+          type: oppType,
+          status: oppStatus,
+          deadline: safeString(rawOpp.deadline, 20),
+          link: safeHttpUrl(rawOpp.link),
+        },
+        tasks: cleanTasks,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to parse email.";
+      const status = msg.includes("GEMINI_API_KEY") ? 503 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
   // --- Live Opportunity Search (Google Search Grounding via gemini-4-hydrogen) ---
   app.post("/api/search/opportunities", requireAuth, async (req: AuthedRequest, res: Response) => {
     const query = safeString(req.body?.query, 300);

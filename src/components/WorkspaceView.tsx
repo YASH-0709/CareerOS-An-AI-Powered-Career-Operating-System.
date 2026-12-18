@@ -17,6 +17,7 @@ import {
   Archive,
   BookOpen,
   Check,
+  ClipboardList,
   Copy,
   ExternalLink,
   FileSpreadsheet,
@@ -26,7 +27,9 @@ import {
   Info,
   ListTodo,
   LogOut,
+  Mail,
   Megaphone,
+  MessageSquare,
   Pencil,
   Pin,
   Plus,
@@ -78,9 +81,13 @@ import {
 } from '../workspaceApi';
 import { ConfirmActionModal, type ConfirmActionState } from './ConfirmActionModal';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import { type CommsTab, WorkspaceCommsView } from './WorkspaceCommsView';
 import { type DocsSuiteTab, WorkspaceDocsSuiteView } from './WorkspaceDocsSuiteView';
 
 type WorkspaceTab =
+  | 'gmail'
+  | 'chat'
+  | 'forms'
   | 'meet'
   | 'contacts'
   | 'classroom'
@@ -90,6 +97,23 @@ type WorkspaceTab =
   | 'slides'
   | 'sheets'
   | 'notes';
+type WorkspaceGroupId = 'comms' | 'people' | 'files' | 'notes';
+
+const WORKSPACE_GROUPS: Array<{
+  id: WorkspaceGroupId;
+  label: string;
+  tabs: WorkspaceTab[];
+}> = [
+  { id: 'comms', label: 'Comms', tabs: ['gmail', 'chat', 'forms'] },
+  { id: 'people', label: 'Meetings & People', tabs: ['meet', 'contacts', 'classroom'] },
+  { id: 'files', label: 'Files & Docs', tabs: ['drive', 'docs', 'slides', 'sheets', 'tasks'] },
+  { id: 'notes', label: 'Notes', tabs: ['notes'] },
+];
+
+function getGroupForTab(t: WorkspaceTab): WorkspaceGroupId {
+  return WORKSPACE_GROUPS.find((g) => g.tabs.includes(t))?.id ?? 'comms';
+}
+
 type NoteCategory = 'Career' | 'Interview' | 'Learning' | 'Meeting' | 'General';
 type ContactRelationship = 'Mentor' | 'Recruiter' | 'Peer' | 'Instructor' | 'Other';
 
@@ -151,7 +175,7 @@ const MEET_ACCESS_LABELS: Record<MeetAccessType, string> = {
 };
 
 export function WorkspaceView({ onQuickAdd, onNotify }: WorkspaceViewProps) {
-  const [tab, setTab] = useState<WorkspaceTab>('meet');
+  const [tab, setTab] = useState<WorkspaceTab>('gmail');
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [needsAuth, setNeedsAuth] = useState(true);
@@ -965,47 +989,67 @@ export function WorkspaceView({ onQuickAdd, onNotify }: WorkspaceViewProps) {
 
   const selectedCourse = courses.find((c) => c.id === selectedCourseId) || null;
 
+  const activeGroup = useMemo(
+    () => WORKSPACE_GROUPS.find((g) => g.id === getGroupForTab(tab)) ?? WORKSPACE_GROUPS[0],
+    [tab]
+  );
+
+  const tabMeta: Record<
+    WorkspaceTab,
+    { label: string; icon: React.ComponentType<{ size?: number }>; count?: number }
+  > = {
+    gmail: { label: 'Gmail', icon: Mail },
+    chat: { label: 'Chat', icon: MessageSquare },
+    forms: { label: 'Forms', icon: ClipboardList },
+    meet: { label: 'Meet', icon: Video, count: meetings.length },
+    contacts: { label: 'Contacts', icon: Users, count: savedContacts.length },
+    classroom: { label: 'Classroom', icon: GraduationCap, count: courses.length },
+    drive: { label: 'Drive', icon: HardDrive },
+    docs: { label: 'Docs', icon: FileText },
+    slides: { label: 'Slides', icon: Presentation },
+    sheets: { label: 'Sheets', icon: FileSpreadsheet },
+    tasks: { label: 'Tasks', icon: ListTodo },
+    notes: { label: 'Keep / Notes', icon: StickyNote, count: notes.length },
+  };
+
   return (
-    <div className="space-y-6">
-      {/* Connection Header Card */}
-      <section className="rounded-lg border border-outline bg-surface p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="font-display text-lg font-bold text-ink">
-              Google Workspace & Firebase Cloud Sync
-            </h2>
-            <span
-              className={`text-xs font-semibold tabular-nums ${
-                !needsAuth && firebaseUser
-                  ? 'text-status-ok'
-                  : firebaseUser
-                  ? 'text-status-warn'
-                  : 'text-ink-muted'
-              }`}
-            >
-              ·{' '}
-              {!needsAuth && firebaseUser
-                ? `Connected as ${firebaseUser.email || firebaseUser.displayName}`
+    <div className="space-y-5">
+      {/* Compact Connection Status Bar */}
+      <section className="rounded-lg border border-outline bg-surface px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span
+            className={`inline-block h-2 w-2 rounded-full shrink-0 ${
+              !needsAuth && firebaseUser
+                ? 'bg-status-ok'
                 : firebaseUser
-                ? 'Active · Re-authorize Google for Meet, Drive, Tasks, Docs & Classroom'
-                : 'Not signed in with Google'}
-            </span>
-          </div>
-          <p className="text-sm text-ink-secondary leading-relaxed max-w-2xl">
-            Host Google Meet calls, manage mentors in Contacts, sync Google Classroom coursework, browse Google Drive &amp; Picker, organize Google Tasks, edit Docs/Slides/Sheets, and keep cloud notes synced.
-          </p>
+                ? 'bg-status-warn'
+                : 'bg-ink-muted'
+            }`}
+          />
+          <span className="font-semibold text-ink">
+            {!needsAuth && firebaseUser
+              ? firebaseUser.email || firebaseUser.displayName
+              : firebaseUser
+              ? 'Google authorization needed'
+              : 'Not connected to Google'}
+          </span>
+          <span className="text-ink-muted hidden md:inline">
+            {!needsAuth && firebaseUser
+              ? '· Workspace & cloud sync active'
+              : '· Connect to unlock Gmail, Chat, Forms, Meet, Drive & Docs'}
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           {needsAuth || !firebaseUser ? (
             <GoogleSignInButton
               onClick={handleGoogleLogin}
               disabled={isLoggingIn}
               label={
                 isLoggingIn
-                  ? 'Connecting Google...'
+                  ? 'Connecting...'
                   : firebaseUser
-                  ? 'Reconnect Google Workspace'
+                  ? 'Reconnect Google'
                   : 'Sign in with Google'
               }
             />
@@ -1013,10 +1057,10 @@ export function WorkspaceView({ onQuickAdd, onNotify }: WorkspaceViewProps) {
             <button
               type="button"
               onClick={handleGoogleDisconnect}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md border border-outline bg-surface-low text-ink-secondary hover:text-ink hover:bg-surface-muted transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-outline bg-transparent text-ink-secondary hover:text-ink hover:bg-surface-low transition-colors cursor-pointer"
             >
-              <LogOut size={14} />
-              Sign out Google
+              <LogOut size={13} />
+              Sign out
             </button>
           )}
         </div>
@@ -1025,7 +1069,7 @@ export function WorkspaceView({ onQuickAdd, onNotify }: WorkspaceViewProps) {
       {statusError && (
         <div
           role="alert"
-          className="rounded-lg border border-status-danger/40 bg-status-danger-bg px-4 py-3 text-xs font-medium text-status-danger flex items-center justify-between gap-3"
+          className="rounded-lg border border-status-danger/40 bg-status-danger-bg px-4 py-2.5 text-xs font-medium text-status-danger flex items-center justify-between gap-3"
         >
           <span>{statusError}</span>
           <button
@@ -1038,55 +1082,58 @@ export function WorkspaceView({ onQuickAdd, onNotify }: WorkspaceViewProps) {
         </div>
       )}
 
-      {/* Sub-navigation Tabs */}
-      <nav
-        aria-label="Google Workspace services"
-        className="flex flex-wrap items-center gap-2 border-b border-divider pb-3"
-      >
-        {(
-          [
-            { id: 'meet', label: 'Google Meet', icon: Video, count: meetings.length },
-            { id: 'contacts', label: 'Contacts', icon: Users, count: savedContacts.length },
-            { id: 'classroom', label: 'Classroom', icon: GraduationCap, count: courses.length },
-            { id: 'drive', label: 'Drive & Picker', icon: HardDrive },
-            { id: 'tasks', label: 'Tasks', icon: ListTodo },
-            { id: 'docs', label: 'Docs', icon: FileText },
-            { id: 'slides', label: 'Slides', icon: Presentation },
-            { id: 'sheets', label: 'Sheets', icon: FileSpreadsheet },
-            { id: 'notes', label: 'Cloud Notes', icon: StickyNote, count: notes.length },
-          ] as Array<{
-            id: WorkspaceTab;
-            label: string;
-            icon: React.ComponentType<{ size?: number }>;
-            count?: number;
-          }>
-        ).map(({ id, label, icon: Icon, count }) => {
-          const active = tab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                active
-                  ? 'bg-ocean text-ocean-contrast'
-                  : 'border border-outline bg-surface text-ink-secondary hover:bg-surface-low hover:text-ink'
-              }`}
-            >
-              <Icon size={15} />
-              <span>{label}</span>
-              {typeof count === 'number' && (
-                <span
-                  className={`font-mono text-[11px] tabular-nums ${
-                    active ? 'opacity-90' : 'text-ink-muted'
+      {/* Minimal Two-Tier Grouped Navigation */}
+      <nav aria-label="Google Workspace services" className="space-y-2.5">
+        <div className="flex items-center gap-1 border-b border-outline overflow-x-auto">
+          {WORKSPACE_GROUPS.map((group) => {
+            const isGroupActive = group.id === activeGroup.id;
+            return (
+              <button
+                key={group.id}
+                type="button"
+                onClick={() => {
+                  if (!isGroupActive) setTab(group.tabs[0]);
+                }}
+                className={`px-3.5 py-2 text-xs font-semibold border-b-2 -mb-px transition-colors whitespace-nowrap cursor-pointer ${
+                  isGroupActive
+                    ? 'border-ocean text-ink'
+                    : 'border-transparent text-ink-muted hover:text-ink'
+                }`}
+              >
+                {group.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {activeGroup.tabs.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {activeGroup.tabs.map((tabId) => {
+              const { label, icon: Icon, count } = tabMeta[tabId];
+              const active = tab === tabId;
+              return (
+                <button
+                  key={tabId}
+                  type="button"
+                  onClick={() => setTab(tabId)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-surface-muted text-ink font-semibold'
+                      : 'text-ink-secondary hover:bg-surface-low hover:text-ink'
                   }`}
                 >
-                  {count}
-                </span>
-              )}
-            </button>
-          );
-        })}
+                  <Icon size={13} />
+                  <span>{label}</span>
+                  {typeof count === 'number' && count > 0 && (
+                    <span className="font-mono text-[10px] text-ink-muted tabular-nums">
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </nav>
 
       {/* ================================================================== */}
@@ -1875,7 +1922,7 @@ export function WorkspaceView({ onQuickAdd, onNotify }: WorkspaceViewProps) {
           <div className="rounded-lg border border-outline bg-surface-low px-4 py-3 flex items-start gap-3 text-xs text-ink-secondary">
             <Info size={16} className="text-electric-text shrink-0 mt-0.5" />
             <p className="leading-relaxed">
-              <strong className="text-ink">About Google Keep:</strong> Google Keep’s official API is restricted to enterprise Google Workspace domains using service-account domain-wide delegation and cannot be authorized by standard consumer Google sign-in. Your notes here sync in real time with <strong className="text-ink">Firebase Firestore</strong> across sessions.
+              <strong className="text-ink">About Google Keep:</strong> The official Google Keep API (<span className="font-mono">keep</span>, <span className="font-mono">keep.readonly</span>) is enterprise-only and requires a Google Workspace domain with service-account domain-wide delegation—it is unavailable via standard Google OAuth sign-in. Your notes here sync in real time with <strong className="text-ink">Firebase Firestore</strong> across sessions.
             </p>
           </div>
 
@@ -2080,6 +2127,38 @@ export function WorkspaceView({ onQuickAdd, onNotify }: WorkspaceViewProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {(tab === 'gmail' || tab === 'chat' || tab === 'forms') && (
+        <WorkspaceCommsView
+          mode={tab as CommsTab}
+          accessToken={accessToken}
+          needsAuth={needsAuth}
+          isLoggingIn={isLoggingIn}
+          onGoogleLogin={handleGoogleLogin}
+          onQuickAdd={onQuickAdd}
+          onNotify={onNotify}
+          onApiError={handleWorkspaceApiError}
+          onRequestConfirm={setConfirmAction}
+          onCloseConfirm={() => setConfirmAction(null)}
+          setConfirmBusy={setConfirmBusy}
+        />
+      )}
+
+      {(tab === 'gmail' || tab === 'chat' || tab === 'forms') && (
+        <WorkspaceCommsView
+          mode={tab as CommsTab}
+          accessToken={accessToken}
+          needsAuth={needsAuth}
+          isLoggingIn={isLoggingIn}
+          onGoogleLogin={handleGoogleLogin}
+          onQuickAdd={onQuickAdd}
+          onNotify={onNotify}
+          onApiError={handleWorkspaceApiError}
+          onRequestConfirm={setConfirmAction}
+          onCloseConfirm={() => setConfirmAction(null)}
+          setConfirmBusy={setConfirmBusy}
+        />
       )}
 
       {(tab === 'drive' ||
