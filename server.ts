@@ -5,7 +5,7 @@ import path from "path";
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI, Type, type Content } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 import db from "./src/db.ts";
 import {
   deleteUserWorkspaceItem,
@@ -306,19 +306,60 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   next();
 }
 
+let cachedGeminiClient: GoogleGenAI | null = null;
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured in server environment secrets.");
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
+  if (!cachedGeminiClient) {
+    cachedGeminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
       },
-    },
-  });
+    });
+  }
+  return cachedGeminiClient;
+}
+
+let cachedAudioClient: GoogleGenAI | null = null;
+function getAudioClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY is not configured in server environment secrets.");
+  }
+  if (!cachedAudioClient) {
+    cachedAudioClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: "v1beta",
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+  }
+  return cachedAudioClient;
+}
+
+function cosineSimilarity(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < len; i++) {
+    const va = a[i] || 0;
+    const vb = b[i] || 0;
+    dot += va * vb;
+    normA += va * va;
+    normB += vb * vb;
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
 let cachedDecisionsClient: GoogleGenAI | null = null;
@@ -478,6 +519,7 @@ function seedStarterWorkspace(userId: number) {
 async function startServer() {
   const app = express();
   app.use("/api/audio/transcribe", express.json({ limit: "25mb" }));
+  app.use("/api/ai/semantic-match", express.json({ limit: "10mb" }));
   app.use(express.json({ limit: "1mb" }));
 
   // --- Auth Routes ---
@@ -1140,7 +1182,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  const CHAT_MODELS = new Set(["gemini-4-hydrogen", "gemini-3.1-flash-lite"]);
+  const CHAT_MODELS = new Set(["gemini-4-hydrogen", "gemini-3.5-flash-lite"]);
   const ROLE_INSTRUCTIONS: Record<string, string> = {
     coach:
       "Act as the CareerOS AI Career Coach: give concrete, encouraging, honest career guidance tied directly to their profile, skills, projects, and roadmap.",
@@ -1160,7 +1202,9 @@ async function startServer() {
     }
 
     const requestedModel = safeString(req.body?.model, 60);
-    const model = CHAT_MODELS.has(requestedModel) ? requestedModel : "gemini-4-hydrogen";
+    const useSearch = Boolean(req.body?.useSearch);
+    const baseModel = CHAT_MODELS.has(requestedModel) ? requestedModel : "gemini-4-hydrogen";
+    const model = useSearch ? "gemini-4-hydrogen" : baseModel;
     const rolePreset = safeString(req.body?.rolePreset, 40) || "coach";
     const customInstruction = safeString(req.body?.customInstruction, 1500);
 
@@ -1191,44 +1235,95 @@ Guidelines:
 - Keep your response clear, structured, and actionable without empty fluff.
 - When helpful, include up to 3 concrete suggested actions (roadmap tasks, learning items, project ideas, or opportunity ideas) in the structured suggestedActions array so the student can save them directly into their workspace with one click.`;
 
-      const chatHistory: Content[] = history.map((h) => ({
-        role: h.role === "assistant" ? "model" : "user",
-        parts: [{ text: h.content }],
-      }));
+      const interactionInput = [
+        ...history.map((h) =>
+          h.role === "assistant"
+            ? {
+                type: "model_output" as const,
+                content: [{ type: "text" as const, text: h.content }],
+              }
+            : {
+                type: "user_input" as const,
+                content: [{ type: "text" as const, text: h.content }],
+              }
+        ),
+        {
+          type: "user_input" as const,
+          content: [{ type: "text" as const, text: message }],
+        },
+      ];
 
-      const chat = ai.chats.create({
+      if (useSearch) {
+        const interaction = await ai.interactions.create({
+          model,
+          input: interactionInput,
+          system_instruction: `${systemInstruction}\n\nGoogle Search grounding is enabled. Use live web search to answer with current, verified information.`,
+          tools: [{ type: "google_search" }],
+          store: false,
+        });
+
+        const answer = (interaction.output_text ?? "").trim() || "I searched the web and prepared an updated response.";
+        const sourcesByUrl = new Map<string, { url: string; title?: string }>();
+        for (const step of interaction.steps ?? []) {
+          if (step.type === "model_output") {
+            for (const block of step.content ?? []) {
+              if (block.type === "text") {
+                for (const ann of block.annotations ?? []) {
+                  if (ann.type === "url_citation" && ann.url) {
+                    const cleanUrl = safeHttpUrl(ann.url);
+                    if (cleanUrl && !sourcesByUrl.has(cleanUrl)) {
+                      sourcesByUrl.set(cleanUrl, {
+                        url: cleanUrl,
+                        title: ann.title ? safeString(ann.title, 180) : undefined,
+                      });
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        const sources = Array.from(sourcesByUrl.values());
+
+        db.prepare("INSERT INTO conversations (user_id, role, content) VALUES (?, 'assistant', ?)").run(uid, answer);
+        res.json({ answer, suggestedActions: [], sources, model });
+        return;
+      }
+
+      const interaction = await ai.interactions.create({
         model,
-        history: chatHistory,
-        config: {
-          systemInstruction,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
+        input: interactionInput,
+        system_instruction: systemInstruction,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
             properties: {
               answer: {
-                type: Type.STRING,
+                type: "string",
                 description: "The thoughtful, practical coaching response in clean markdown or structured plain text.",
               },
               suggestedActions: {
-                type: Type.ARRAY,
+                type: "array",
                 description: "Optional concrete items the student can add directly into their CareerOS workspace (max 3).",
                 items: {
-                  type: Type.OBJECT,
+                  type: "object",
                   properties: {
                     resource: {
-                      type: Type.STRING,
+                      type: "string",
                       description: "One of: tasks, learning, projects, opportunities",
                     },
                     label: {
-                      type: Type.STRING,
+                      type: "string",
                       description: "Short button label describing the action, e.g. Add task to Roadmap",
                     },
                     title: {
-                      type: Type.STRING,
+                      type: "string",
                       description: "Title of the task, course, project, or opportunity",
                     },
                     detail: {
-                      type: Type.STRING,
+                      type: "string",
                       description: "Category (for task), provider (for learning), tech stack or description (for project), or organization/type (for opportunity)",
                     },
                   },
@@ -1238,11 +1333,10 @@ Guidelines:
             required: ["answer"],
           },
         },
+        store: false,
       });
 
-      const response = await chat.sendMessage({ message });
-
-      const rawText = (response.text || "").trim();
+      const rawText = (interaction.output_text ?? "").trim();
       let parsed: { answer: string; suggestedActions?: Array<{ resource: string; label: string; title: string; detail?: string }> };
       try {
         parsed = JSON.parse(rawText);
@@ -1259,7 +1353,7 @@ Guidelines:
 
       db.prepare("INSERT INTO conversations (user_id, role, content) VALUES (?, 'assistant', ?)").run(uid, answer);
 
-      res.json({ answer, suggestedActions, model });
+      res.json({ answer, suggestedActions, sources: [], model });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to generate response from AI Career Agent.";
       const status = msg.includes("GEMINI_API_KEY") ? 503 : 500;
@@ -1283,110 +1377,351 @@ Guidelines:
       const ai = getGeminiClient();
 
       if (mode === "roadmap") {
-        const response = await ai.models.generateContent({
+        const interaction = await ai.interactions.create({
           model: "gemini-4-hydrogen",
-          contents: `Student context:\n${JSON.stringify(ctx)}\n\nGoal to plan: ${goal || "Build skills and portfolio for my next internship or role."}`,
-          config: {
-            systemInstruction:
-              "Create 4 concrete, realistic, sequential roadmap tasks for this student based on their profile and goal. Each task should be actionable within 1-2 weeks.",
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.ARRAY,
+          input: `Student context:\n${JSON.stringify(ctx)}\n\nGoal to plan: ${goal || "Build skills and portfolio for my next internship or role."}`,
+          system_instruction:
+            "Create 4 concrete, realistic, sequential roadmap tasks for this student based on their profile and goal. Each task should be actionable within 1-2 weeks.",
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "array",
               items: {
-                type: Type.OBJECT,
+                type: "object",
                 properties: {
-                  title: { type: Type.STRING },
-                  category: { type: Type.STRING, description: "One of: Roadmap, Learning, Project, Career, Application" },
-                  due_date: { type: Type.STRING, description: "YYYY-MM-DD relative to December 2026" },
+                  title: { type: "string" },
+                  category: { type: "string", description: "One of: Roadmap, Learning, Project, Career, Application" },
+                  due_date: { type: "string", description: "YYYY-MM-DD relative to December 2026" },
                 },
                 required: ["title", "category"],
               },
             },
           },
+          store: false,
         });
-        const tasks = JSON.parse((response.text || "[]").trim());
+        const tasks = JSON.parse((interaction.output_text ?? "[]").trim());
         res.json({ tasks: Array.isArray(tasks) ? tasks.slice(0, 5) : [] });
         return;
       }
 
       if (mode === "discover") {
-        const response = await ai.models.generateContent({
+        const interaction = await ai.interactions.create({
           model: "gemini-4-hydrogen",
-          contents: `Student context:\n${JSON.stringify(ctx)}\n\nCuriosity / question: ${goal || "Recommend career paths that fit my current skills and interests."}`,
-          config: {
-            systemInstruction:
-              "Recommend 3 well-matched career directions for this student based on their profile, skills, and projects. Explain why each fits and suggest one concrete starter project.",
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.ARRAY,
+          input: `Student context:\n${JSON.stringify(ctx)}\n\nCuriosity / question: ${goal || "Recommend career paths that fit my current skills and interests."}`,
+          system_instruction:
+            "Recommend 3 well-matched career directions for this student based on their profile, skills, and projects. Explain why each fits and suggest one concrete starter project.",
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "array",
               items: {
-                type: Type.OBJECT,
+                type: "object",
                 properties: {
-                  track: { type: Type.STRING },
-                  fitReason: { type: Type.STRING },
-                  keySkills: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  starterProject: { type: Type.STRING },
+                  track: { type: "string" },
+                  fitReason: { type: "string" },
+                  keySkills: { type: "array", items: { type: "string" } },
+                  starterProject: { type: "string" },
                 },
                 required: ["track", "fitReason", "keySkills", "starterProject"],
               },
             },
           },
+          store: false,
         });
-        const recommendations = JSON.parse((response.text || "[]").trim());
+        const recommendations = JSON.parse((interaction.output_text ?? "[]").trim());
         res.json({ recommendations: Array.isArray(recommendations) ? recommendations.slice(0, 3) : [] });
         return;
       }
 
       if (mode === "identity") {
-        const response = await ai.models.generateContent({
+        const interaction = await ai.interactions.create({
           model: "gemini-4-hydrogen",
-          contents: `Student context:\n${JSON.stringify(ctx)}\n\nTarget role or focus: ${goal || "Software / Tech internship"}`,
-          config: {
-            systemInstruction:
-              "Craft a crisp professional headline, a 3-sentence bio, and 4 strong impact-focused resume bullet points derived strictly from the student's actual projects and skills (no fabricated metrics).",
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
+          input: `Student context:\n${JSON.stringify(ctx)}\n\nTarget role or focus: ${goal || "Software / Tech internship"}`,
+          system_instruction:
+            "Craft a crisp professional headline, a 3-sentence bio, and 4 strong impact-focused resume bullet points derived strictly from the student's actual projects and skills (no fabricated metrics).",
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
               properties: {
-                headline: { type: Type.STRING },
-                bio: { type: Type.STRING },
-                resumeBullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+                headline: { type: "string" },
+                bio: { type: "string" },
+                resumeBullets: { type: "array", items: { type: "string" } },
               },
               required: ["headline", "bio", "resumeBullets"],
             },
           },
+          store: false,
         });
-        const identity = JSON.parse((response.text || "{}").trim());
+        const identity = JSON.parse((interaction.output_text ?? "{}").trim());
         res.json({ identity });
         return;
       }
 
       // mode === "interview"
-      const response = await ai.models.generateContent({
+      const interaction = await ai.interactions.create({
         model: "gemini-4-hydrogen",
-        contents: `Student context:\n${JSON.stringify(ctx)}\n\nTarget internship or job: ${goal || "Software Engineering Intern"}`,
-        config: {
-          systemInstruction:
-            "Generate 4 tailored interview preparation questions referencing the student's real projects and skills, plus a brief tip for answering each well.",
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.ARRAY,
+        input: `Student context:\n${JSON.stringify(ctx)}\n\nTarget internship or job: ${goal || "Software Engineering Intern"}`,
+        system_instruction:
+          "Generate 4 tailored interview preparation questions referencing the student's real projects and skills, plus a brief tip for answering each well.",
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "array",
             items: {
-              type: Type.OBJECT,
+              type: "object",
               properties: {
-                question: { type: Type.STRING },
-                focusArea: { type: Type.STRING },
-                coachingTip: { type: Type.STRING },
+                question: { type: "string" },
+                focusArea: { type: "string" },
+                coachingTip: { type: "string" },
               },
               required: ["question", "focusArea", "coachingTip"],
             },
           },
         },
+        store: false,
       });
-      const questions = JSON.parse((response.text || "[]").trim());
+      const questions = JSON.parse((interaction.output_text ?? "[]").trim());
       res.json({ questions: Array.isArray(questions) ? questions.slice(0, 4) : [] });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "AI assist request failed.";
+      const status = msg.includes("GEMINI_API_KEY") ? 503 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  // --- Live Opportunity Search (Google Search Grounding via gemini-4-hydrogen) ---
+  app.post("/api/search/opportunities", requireAuth, async (req: AuthedRequest, res: Response) => {
+    const query = safeString(req.body?.query, 300);
+    const category = safeString(req.body?.category, 60);
+    const location = safeString(req.body?.location, 120);
+
+    if (!query) {
+      res.status(400).json({ error: "Please enter keywords for the opportunity search." });
+      return;
+    }
+
+    try {
+      const ai = getGeminiClient();
+      const ctx = buildUserContext(req.userId!);
+      const skillsText = ctx.profile.skills.slice(0, 8).join(", ");
+      const interaction = await ai.interactions.create({
+        model: "gemini-4-hydrogen",
+        input: `Search for live, reputable ${category || "internships, hackathons, fellowships, or scholarships"} matching: "${query}".${
+          location ? ` Preferred region/location: ${location}.` : ""
+        }${skillsText ? ` Student skills: ${skillsText}.` : ""}
+Summarize 4 to 6 real opportunities with organization name, category, eligibility/timeline highlights, and what makes each worth applying to.`,
+        system_instruction:
+          "You are a student career researcher using Google Search. Focus strictly on current, verifiable programs, internships, hackathons, and scholarships.",
+        tools: [{ type: "google_search" }],
+        store: false,
+      });
+
+      const summary = (interaction.output_text ?? "").trim() || "No search summary returned.";
+      const sourcesByUrl = new Map<string, { url: string; title?: string }>();
+      for (const step of interaction.steps ?? []) {
+        if (step.type === "model_output") {
+          for (const block of step.content ?? []) {
+            if (block.type === "text") {
+              for (const ann of block.annotations ?? []) {
+                if (ann.type === "url_citation" && ann.url) {
+                  const cleanUrl = safeHttpUrl(ann.url);
+                  if (cleanUrl && !sourcesByUrl.has(cleanUrl)) {
+                    sourcesByUrl.set(cleanUrl, {
+                      url: cleanUrl,
+                      title: ann.title ? safeString(ann.title, 180) : undefined,
+                    });
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      res.json({
+        summary,
+        sources: Array.from(sourcesByUrl.values()),
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Live opportunity search failed.";
+      const status = msg.includes("GEMINI_API_KEY") ? 503 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  // --- Smart Semantic Search & Match (gemini-embedding-2 + Cosine Similarity) ---
+  const DISCOVER_TRACK_CORPUS = [
+    {
+      id: "track-software",
+      kind: "Career Track",
+      title: "Software & Technology",
+      subtitle: "Design and build web applications, APIs, developer platforms, and reliable software systems. Starter role: Software Engineering Intern.",
+      tags: ["Programming", "System Design", "Version Control", "Full-Stack", "APIs"],
+      link: "",
+    },
+    {
+      id: "track-ai",
+      kind: "Career Track",
+      title: "Data & Applied AI",
+      subtitle: "Turn raw datasets into predictive models, intelligent workflows, and measurable decisions. Starter role: Data Science / ML Intern.",
+      tags: ["Python", "Statistics", "SQL", "Machine Learning", "AI"],
+      link: "",
+    },
+    {
+      id: "track-design",
+      kind: "Career Track",
+      title: "Design & Product",
+      subtitle: "Shape intuitive digital products through user research, interaction design, and clear prioritization. Starter role: Product Design / PM Intern.",
+      tags: ["User Empathy", "Prototyping", "Product Strategy", "UX"],
+      link: "",
+    },
+    {
+      id: "track-embedded",
+      kind: "Career Track",
+      title: "Core & Embedded Engineering",
+      subtitle: "Engineer physical, hardware, robotics, and real-time control systems from simulation to deployment. Starter role: Hardware / Embedded Intern.",
+      tags: ["C / C++", "Physics", "Systems Thinking", "Hardware", "Robotics"],
+      link: "",
+    },
+    {
+      id: "track-business",
+      kind: "Career Track",
+      title: "Business & Entrepreneurship",
+      subtitle: "Validate market needs, align teams, and build sustainable ventures from early experiments. Starter role: Growth / Strategy Analyst.",
+      tags: ["Communication", "Analytics", "Execution", "Strategy"],
+      link: "",
+    },
+    {
+      id: "track-research",
+      kind: "Career Track",
+      title: "Research & Higher Studies",
+      subtitle: "Investigate open scientific questions, publish findings, and advance foundational methods. Starter role: Undergraduate Research Assistant.",
+      tags: ["Literature Review", "Technical Writing", "Experimentation"],
+      link: "",
+    },
+  ];
+
+  app.post("/api/ai/semantic-match", requireAuth, async (req: AuthedRequest, res: Response) => {
+    const queryText = safeString(req.body?.query, 1500);
+    const useProfile = Boolean(req.body?.useProfile);
+    const imageBase64 = typeof req.body?.imageBase64 === "string" ? req.body.imageBase64.trim() : "";
+    const mimeType = safeString(req.body?.mimeType, 60).toLowerCase();
+
+    const allowedImageMimes = new Set(["image/png", "image/jpeg", "image/webp"]);
+    if (imageBase64 && !allowedImageMimes.has(mimeType)) {
+      res.status(400).json({ error: "Unsupported image format. Please use PNG, JPEG, or WebP." });
+      return;
+    }
+
+    const uid = req.userId!;
+    const ctx = buildUserContext(uid);
+
+    let effectiveQueryText = queryText;
+    if (useProfile || (!effectiveQueryText && !imageBase64)) {
+      const profileSummary = [
+        ctx.profile.headline,
+        ctx.profile.degree,
+        ctx.profile.skills.length > 0 ? `Skills: ${ctx.profile.skills.join(", ")}` : "",
+        ctx.profile.interests.length > 0 ? `Interests: ${ctx.profile.interests.join(", ")}` : "",
+        ctx.profile.bio,
+      ]
+        .filter(Boolean)
+        .join(". ");
+      effectiveQueryText = [queryText, profileSummary].filter(Boolean).join("\n");
+    }
+
+    if (!effectiveQueryText && !imageBase64) {
+      res.status(400).json({ error: "Enter a query, enable profile matching, or attach an image." });
+      return;
+    }
+
+    const candidates = [
+      ...DISCOVER_TRACK_CORPUS,
+      ...ctx.projects.map((p) => ({
+        id: `project-${p.id}`,
+        kind: "Project",
+        title: p.title || "Untitled Project",
+        subtitle: `${p.description || "Portfolio project"} (${p.status || "Planned"})`,
+        tags: (p.tech_stack || "")
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean),
+        link: "",
+      })),
+      ...ctx.opportunities.map((o) => ({
+        id: `opp-${o.id}`,
+        kind: o.type || "Opportunity",
+        title: o.title || "Opportunity",
+        subtitle: `${o.organization || "Organization"} · ${o.status || "Saved"}${o.deadline ? ` · Deadline ${o.deadline}` : ""}`,
+        tags: [o.type || "Opportunity", o.organization || ""].filter(Boolean),
+        link: "",
+      })),
+      ...ctx.learningPaths.map((l) => ({
+        id: `learning-${l.id}`,
+        kind: "Learning",
+        title: l.title || "Course",
+        subtitle: `${l.provider || "Course"} · ${l.progress ?? 0}% complete`,
+        tags: [l.provider || "Course"].filter(Boolean),
+        link: "",
+      })),
+    ];
+
+    const candidateTexts = candidates.map(
+      (c) => `${c.kind}: ${c.title}. ${c.subtitle} Tags: ${c.tags.join(", ")}`
+    );
+
+    try {
+      const ai = getGeminiClient();
+      const queryParts: Array<string | { inlineData: { data: string; mimeType: string } }> = [];
+      if (effectiveQueryText) queryParts.push(effectiveQueryText);
+      if (imageBase64) {
+        queryParts.push({
+          inlineData: {
+            data: imageBase64,
+            mimeType,
+          },
+        });
+      }
+
+      const [queryEmbedRes, corpusEmbedRes] = await Promise.all([
+        ai.models.embedContent({
+          model: "gemini-embedding-2",
+          contents: queryParts.length === 1 ? queryParts[0] : queryParts,
+        }),
+        ai.models.embedContent({
+          model: "gemini-embedding-2",
+          contents: candidateTexts,
+        }),
+      ]);
+
+      const queryVector = queryEmbedRes.embeddings?.[0]?.values ?? [];
+      const corpusVectors = corpusEmbedRes.embeddings ?? [];
+
+      const ranked = candidates
+        .map((item, idx) => {
+          const vec = corpusVectors[idx]?.values ?? [];
+          const rawSim = cosineSimilarity(queryVector, vec);
+          const similarity = Math.round(Math.max(0, Math.min(1, rawSim)) * 100);
+          return {
+            ...item,
+            similarity,
+          };
+        })
+        .sort((a, b) => b.similarity - a.similarity)
+        .slice(0, 8);
+
+      res.json({
+        matches: ranked,
+        evaluatedCount: candidates.length,
+        usedMultimodalImage: Boolean(imageBase64),
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Semantic matching failed.";
       const status = msg.includes("GEMINI_API_KEY") ? 503 : 500;
       res.status(status).json({ error: msg });
     }
@@ -1480,23 +1815,24 @@ Guidelines:
     }
 
     try {
-      const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
+      const audioAi = getAudioClient();
+      const interaction = await audioAi.interactions.create({
         model: "gemini-3.5-transcribe",
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: rawMime,
-                data: audioBase64,
-              },
-            },
-            { text: promptText },
-          ],
-        },
+        input: [
+          {
+            type: "audio",
+            data: audioBase64,
+            mime_type: rawMime,
+          },
+          {
+            type: "text",
+            text: promptText,
+          },
+        ],
+        store: false,
       });
 
-      res.json({ transcript: (response.text || "").trim() });
+      res.json({ transcript: (interaction.output_text ?? "").trim() });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Audio transcription failed.";
       const status = msg.includes("GEMINI_API_KEY") ? 503 : 500;

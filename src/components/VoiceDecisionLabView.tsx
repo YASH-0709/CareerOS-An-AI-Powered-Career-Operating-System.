@@ -564,7 +564,7 @@ export function VoiceDecisionLabView({
       )}
 
       {/* ================================================================== */}
-      {/* TAB 1: REAL-TIME VOICE CONVERSATIONS (gemini-3.8-live)             */}
+      {/* TAB 1: REAL-TIME VOICE CONVERSATIONS (gemini-4-live)               */}
       {/* ================================================================== */}
       {tab === "voice" && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -574,7 +574,7 @@ export function VoiceDecisionLabView({
                 Live Voice Session
               </h2>
               <p className="text-xs text-ink-secondary mt-0.5">
-                Low-latency spoken conversation powered by <span className="font-mono">gemini-3.8-live</span>.
+                Low-latency spoken conversation powered by <span className="font-mono">gemini-4-live</span>.
               </p>
             </div>
 
@@ -910,7 +910,7 @@ export function VoiceDecisionLabView({
       )}
 
       {/* ================================================================== */}
-      {/* TAB 3: LIVE TRANSLATION (gemini-3.5-live-translate-preview)        */}
+      {/* TAB 3: LIVE TRANSLATION (gemini-4-live-translate)                  */}
       {/* ================================================================== */}
       {tab === "translate" && (
         <div className="space-y-5">
@@ -921,7 +921,7 @@ export function VoiceDecisionLabView({
               </h2>
               <p className="text-xs text-ink-secondary">
                 Speak in your microphone and hear instantaneous spoken translation via{" "}
-                <span className="font-mono">gemini-3.5-live-translate-preview</span>.
+                <span className="font-mono">gemini-4-live-translate</span>.
               </p>
             </div>
 

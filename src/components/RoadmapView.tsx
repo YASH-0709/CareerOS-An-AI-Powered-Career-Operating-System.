@@ -188,6 +188,18 @@ export function RoadmapView({
     });
   }, [tasks, activePhase, statusFilter, query]);
 
+  const statusCounts = useMemo(() => {
+    const inScope = activePhase
+      ? tasks.filter((t) => activePhase.categories.includes(t.category))
+      : tasks;
+    return {
+      All: inScope.length,
+      Pending: inScope.filter((t) => t.status === "Pending").length,
+      "In Progress": inScope.filter((t) => t.status === "In Progress").length,
+      Completed: inScope.filter((t) => t.status === "Completed").length,
+    } as Record<string, number>;
+  }, [tasks, activePhase]);
+
   const completedTotal = tasks.filter((t) => t.status === "Completed").length;
   const remainingTotal = Math.max(0, tasks.length - completedTotal);
   const readinessPct = tasks.length
@@ -557,14 +569,24 @@ export function RoadmapView({
             <div className="relative flex-1 max-w-xs">
               <Search
                 size={15}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted"
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted pointer-events-none"
               />
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Filter milestones..."
-                className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-surface border border-outline text-ink focus:outline-none focus:ring-2 focus:ring-ocean"
+                className="w-full pl-9 pr-8 py-2 text-sm rounded-lg bg-surface border border-outline text-ink focus:outline-none focus:ring-2 focus:ring-ocean"
               />
+              {query && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setQuery("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-ink-muted hover:text-ink cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-1 p-1 bg-surface-muted border border-outline rounded-lg overflow-x-auto">
@@ -573,13 +595,13 @@ export function RoadmapView({
                   key={tab}
                   type="button"
                   onClick={() => setStatusFilter(tab)}
-                  className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
                     statusFilter === tab
                       ? "bg-surface text-ink shadow-xs"
                       : "text-ink-secondary hover:text-ink"
                   }`}
                 >
-                  {tab}
+                  {tab} ({statusCounts[tab] ?? 0})
                 </button>
               ))}
             </div>
@@ -762,8 +784,8 @@ export function RoadmapView({
         </div>
       </section>
 
-      {/* Persistent Floating AI Career Agent Rail Bar */}
-      <div className="sticky bottom-3 z-20 space-y-2">
+      {/* Persistent AI Career Agent Rail Bar (sticky on desktop, inline on mobile to preserve viewport height) */}
+      <div className="md:sticky md:bottom-3 z-20 space-y-2">
         {railReply && (
           <div className="rounded-lg border border-outline bg-surface p-4 shadow-lg space-y-3">
             <div className="flex items-start justify-between gap-3">

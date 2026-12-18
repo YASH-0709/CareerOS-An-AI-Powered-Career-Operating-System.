@@ -12,7 +12,12 @@ export type ModuleId =
   | "3D Career Studio"
   | "Google Workspace";
 
-export type ChatModelId = "gemini-4-hydrogen" | "gemini-3.1-flash-lite";
+export type ChatModelId = "gemini-4-hydrogen" | "gemini-3.5-flash-lite";
+
+export interface GroundedSource {
+  url: string;
+  title?: string;
+}
 
 export type AgentRolePreset =
   | "coach"
@@ -117,6 +122,7 @@ export interface ConversationMessage {
   role: "user" | "assistant";
   content: string;
   suggestedActions?: SuggestedAction[];
+  sources?: GroundedSource[];
 }
 
 export type ResourceType = "tasks" | "learning" | "projects" | "opportunities";

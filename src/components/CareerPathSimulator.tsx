@@ -526,7 +526,7 @@ export function CareerPathSimulator({
         due.setDate(due.getDate() + Math.max(7, gap.estimatedWeeks * 7));
         await onQuickAdd("tasks", {
           title: `${primaryPathSpec.roleTitle}: Level up ${gap.skillName} (${gap.currentLevel}% -> ${gap.targetLevel}%)`,
-          category: "Upskilling",
+          category: "Learning",
           status: "Pending",
           due_date: due.toISOString().slice(0, 10),
         });
@@ -575,7 +575,7 @@ export function CareerPathSimulator({
       </div>
 
       {/* Simulation Controls */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 rounded-md border border-outline bg-surface-low p-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 rounded-md bg-surface-low/80 p-4">
         <div>
           <label className="block text-xs font-semibold text-ink-secondary mb-1.5">
             Primary career path
@@ -703,8 +703,8 @@ export function CareerPathSimulator({
       )}
 
       {/* Key Forecast Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="rounded-md border border-outline bg-surface-low p-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-y border-divider py-4">
+        <div className="sm:pr-4">
           <p className="text-xs font-medium text-ink-muted">Baseline skill match</p>
           <p className="font-display text-2xl font-bold text-ink mt-1 tabular-nums">
             {primarySim.currentReadiness}%
@@ -714,7 +714,7 @@ export function CareerPathSimulator({
           </p>
         </div>
 
-        <div className="rounded-md border border-outline bg-surface-low p-4">
+        <div className="sm:border-l sm:border-divider sm:px-4">
           <p className="text-xs font-medium text-ink-muted">
             Predicted time to {GOAL_TIERS[goalTier].label}
           </p>
@@ -734,7 +734,7 @@ export function CareerPathSimulator({
           </p>
         </div>
 
-        <div className="rounded-md border border-outline bg-surface-low p-4">
+        <div className="sm:border-l sm:border-divider sm:pl-4">
           <p className="text-xs font-medium text-ink-muted">
             Projected readiness at month {horizonMonths}
           </p>
@@ -755,7 +755,7 @@ export function CareerPathSimulator({
       {/* Predicted Timeline Chart + Skill Gap Matrix */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: Recharts Timeline Trajectory */}
-        <div className="lg:col-span-7 rounded-md border border-outline bg-surface-low p-5 space-y-3">
+        <div className="lg:col-span-7 rounded-md bg-surface-low/75 p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="font-display text-sm font-semibold text-ink">
@@ -853,7 +853,7 @@ export function CareerPathSimulator({
         </div>
 
         {/* Right: Competency Gap Breakdown */}
-        <div className="lg:col-span-5 rounded-md border border-outline bg-surface-low p-5 space-y-3">
+        <div className="lg:col-span-5 rounded-md bg-surface-low/75 p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h4 className="font-display text-sm font-semibold text-ink inline-flex items-center gap-1.5">
               <Layers size={14} className="text-electric-text" />
@@ -914,11 +914,11 @@ export function CareerPathSimulator({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
           {predictedMilestones.map((phase) => (
             <div
               key={phase.window}
-              className="rounded-md border border-outline bg-surface-low p-4 space-y-1.5"
+              className="rounded-md bg-surface-low/75 p-4 space-y-1.5"
             >
               <p className="font-mono text-[11px] font-semibold text-electric-text">
                 {phase.window}

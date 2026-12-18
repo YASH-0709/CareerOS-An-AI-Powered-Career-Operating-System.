@@ -8,6 +8,7 @@ import {
   Compass,
   FolderKanban,
   GraduationCap,
+  Plus,
   Rocket,
   Sparkles,
   Target,
@@ -432,14 +433,26 @@ export function OverviewView({
                   : "Your latest milestones ready for execution."}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate("Roadmap")}
-              className="inline-flex items-center gap-1 text-sm font-semibold text-electric-text hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              View rail
-              <ArrowRight size={14} />
-            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenModal({ resource: "tasks", title: "Add roadmap milestone" })
+                }
+                className="inline-flex items-center gap-1 text-xs font-semibold text-ink-secondary hover:text-ink whitespace-nowrap cursor-pointer"
+              >
+                <Plus size={13} />
+                Add task
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate("Roadmap")}
+                className="inline-flex items-center gap-1 text-sm font-semibold text-electric-text hover:underline whitespace-nowrap cursor-pointer"
+              >
+                View rail
+                <ArrowRight size={14} />
+              </button>
+            </div>
           </div>
 
           {dash.tasks.length === 0 ? (

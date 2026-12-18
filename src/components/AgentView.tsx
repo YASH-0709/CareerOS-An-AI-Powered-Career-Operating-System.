@@ -1,7 +1,9 @@
 import React, { useRef, useEffect, useState } from "react";
 import {
   ArrowRight,
+  ArrowUpRight,
   Check,
+  Globe,
   Plus,
   Send,
   ShieldCheck,
@@ -10,6 +12,7 @@ import {
   Trash2,
   UserRound,
 } from "lucide-react";
+import { safeExternalUrl } from "../api";
 import type {
   AgentRolePreset,
   ChatModelId,
@@ -27,11 +30,13 @@ interface AgentViewProps {
   model: ChatModelId;
   rolePreset: AgentRolePreset;
   customInstruction: string;
+  useSearch: boolean;
   profile: Profile;
   dash: DashboardSummary;
   onModelChange: (model: ChatModelId) => void;
   onRolePresetChange: (role: AgentRolePreset) => void;
   onCustomInstructionChange: (text: string) => void;
+  onUseSearchChange: (useSearch: boolean) => void;
   onInputChange: (val: string) => void;
   onSend: (e: React.FormEvent) => void;
   onClearHistory: () => void;
@@ -49,11 +54,11 @@ const MODEL_OPTIONS: Array<{ id: ChatModelId; label: string; detail: string }> =
   {
     id: "gemini-4-hydrogen",
     label: "Gemini 4 Hydrogen",
-    detail: "Balanced depth & career coaching",
+    detail: "Balanced depth & web grounding",
   },
   {
-    id: "gemini-3.1-flash-lite",
-    label: "Gemini 3.1 Flash Lite",
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash Lite",
     detail: "Low-latency fast replies",
   },
 ];
@@ -73,11 +78,13 @@ export function AgentView({
   model,
   rolePreset,
   customInstruction,
+  useSearch,
   profile,
   dash,
   onModelChange,
   onRolePresetChange,
   onCustomInstructionChange,
+  onUseSearchChange,
   onInputChange,
   onSend,
   onClearHistory,
@@ -149,7 +156,21 @@ export function AgentView({
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onUseSearchChange(!useSearch)}
+                title="Ground responses with live Google Search results"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                  useSearch
+                    ? "border-ocean bg-electric-soft text-electric-text"
+                    : "border-outline bg-surface-low text-ink-secondary hover:text-ink"
+                }`}
+              >
+                <Globe size={13} />
+                <span>{useSearch ? "Web Search On" : "Search Web"}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setShowRoleDrawer((prev) => !prev)}
@@ -296,6 +317,43 @@ export function AgentView({
                   </div>
 
                   {msg.role === "assistant" &&
+                    msg.sources &&
+                    msg.sources.length > 0 && (
+                      <div className="rounded-md border border-outline bg-surface px-3 py-2.5 space-y-1.5">
+                        <p className="text-[11px] font-semibold text-ink-secondary flex items-center gap-1.5">
+                          <Globe size={12} className="text-electric-text" />
+                          Verified web sources
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {msg.sources.map((src, sIdx) => {
+                            const validUrl = safeExternalUrl(src.url);
+                            if (!validUrl) return null;
+                            let host = validUrl;
+                            try {
+                              host = new URL(validUrl).hostname.replace(/^www\./, "");
+                            } catch {
+                              // Keep raw URL fallback
+                            }
+                            return (
+                              <a
+                                key={`${idx}-src-${sIdx}`}
+                                href={validUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-outline bg-surface-low text-ink hover:border-electric hover:text-electric-text transition-colors"
+                              >
+                                <span className="truncate max-w-[200px]">
+                                  {src.title || host}
+                                </span>
+                                <ArrowUpRight size={11} className="shrink-0" />
+                              </a>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                  {msg.role === "assistant" &&
                     msg.suggestedActions &&
                     msg.suggestedActions.length > 0 && (
                       <div className="flex flex-wrap gap-2">
@@ -336,14 +394,23 @@ export function AgentView({
 
         <form
           onSubmit={onSend}
-          className="p-4 border-t border-divider flex items-center gap-3"
+          className="p-4 border-t border-divider flex items-end gap-3"
         >
-          <input
+          <textarea
+            rows={1}
             value={input}
             onChange={(e) => onInputChange(e.target.value)}
-            placeholder="Ask your AI Career Agent anything..."
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                if (!busy && input.trim()) {
+                  onSend(e as unknown as React.FormEvent);
+                }
+              }
+            }}
+            placeholder="Ask your AI Career Agent anything... (Enter to send, Shift+Enter for new line)"
             disabled={busy}
-            className="flex-1 px-4 py-2.5 text-sm rounded-md bg-canvas border border-outline text-ink focus:outline-none focus:ring-2 focus:ring-ocean"
+            className="flex-1 px-4 py-2.5 text-sm rounded-md bg-canvas border border-outline text-ink focus:outline-none focus:ring-2 focus:ring-ocean resize-none max-h-32"
           />
           <button
             type="submit"
@@ -367,13 +434,19 @@ export function AgentView({
             <div className="py-2 flex items-center justify-between gap-2">
               <span className="text-ink-secondary">Model</span>
               <span className="font-mono font-semibold text-electric-text">
-                {model}
+                {useSearch ? "gemini-4-hydrogen" : model}
               </span>
             </div>
             <div className="py-2 flex items-center justify-between gap-2">
               <span className="text-ink-secondary">System role</span>
               <span className="font-medium text-ink">
                 {ROLE_OPTIONS.find((r) => r.id === rolePreset)?.label || "Career Coach"}
+              </span>
+            </div>
+            <div className="py-2 flex items-center justify-between gap-2">
+              <span className="text-ink-secondary">Google Search</span>
+              <span className="font-mono font-semibold text-ink">
+                {useSearch ? "Active" : "Off"}
               </span>
             </div>
           </div>

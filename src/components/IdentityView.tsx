@@ -416,6 +416,23 @@ export function IdentityView({
     );
   }, [radarData]);
 
+  const hasUnsavedChanges = useMemo(() => {
+    if (
+      draft.headline !== profile.headline ||
+      draft.degree !== profile.degree ||
+      draft.institution !== profile.institution ||
+      draft.location !== profile.location ||
+      draft.bio !== profile.bio
+    ) {
+      return true;
+    }
+    if (skillsText.trim() !== profile.skills.join(", ").trim()) return true;
+    if (interestsText.trim() !== profile.interests.join(", ").trim()) return true;
+    return previewSkills.some(
+      (s) => resolveSkillProficiency(s) !== (profile.skillProficiencies?.[s] ?? resolveSkillProficiency(s))
+    );
+  }, [draft, profile, skillsText, interestsText, previewSkills, proficiencies]);
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Left Editor + Skill Growth Trend Column */}
@@ -768,14 +785,26 @@ export function IdentityView({
           />
         </div>
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-md bg-ocean hover:bg-ocean-hover text-ocean-contrast disabled:opacity-60 transition-colors cursor-pointer"
-        >
-          <Check size={16} />
-          {saving ? "Saving..." : "Save profile"}
-        </button>
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-md bg-ocean hover:bg-ocean-hover text-ocean-contrast disabled:opacity-60 transition-colors cursor-pointer"
+          >
+            <Check size={16} />
+            {saving
+              ? "Saving..."
+              : hasUnsavedChanges
+              ? "Save unsaved changes"
+              : "Save profile"}
+          </button>
+
+          {hasUnsavedChanges && (
+            <span className="text-xs font-medium text-status-warn">
+              You have unsaved profile or skill edits
+            </span>
+          )}
+        </div>
         </form>
 
         <SkillGrowthChart

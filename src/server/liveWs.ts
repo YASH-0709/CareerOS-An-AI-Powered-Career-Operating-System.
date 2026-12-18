@@ -40,19 +40,24 @@ interface LiveWsOptions {
   userExists: (userId: number) => boolean;
 }
 
-function createServerGeminiClient(): GoogleGenAI {
+let cachedLiveAi: GoogleGenAI | null = null;
+function getLiveAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured in server environment secrets.");
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
+  if (!cachedLiveAi) {
+    cachedLiveAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: "v1beta",
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
       },
-    },
-  });
+    });
+  }
+  return cachedLiveAi;
 }
 
 function sendJson(ws: WebSocket, payload: Record<string, unknown>) {
@@ -94,9 +99,9 @@ export function attachLiveWebSockets({
   });
 
   async function handleLiveConnection(clientWs: WebSocket, pathname: string, url: URL) {
-    let ai: GoogleGenAI;
+    let liveAi: GoogleGenAI;
     try {
-      ai = createServerGeminiClient();
+      liveAi = getLiveAiClient();
     } catch (err: unknown) {
       sendJson(clientWs, {
         error: err instanceof Error ? err.message : "GEMINI_API_KEY missing.",
@@ -130,8 +135,8 @@ export function attachLiveWebSockets({
         const systemInstruction =
           VOICE_ROLE_INSTRUCTIONS[rawRole] || VOICE_ROLE_INSTRUCTIONS.mentor;
 
-        session = await ai.live.connect({
-          model: "gemini-3.8-live",
+        session = await liveAi.live.connect({
+          model: "gemini-4-live",
           config: {
             responseModalities: [Modality.AUDIO],
             speechConfig: {
@@ -182,7 +187,7 @@ export function attachLiveWebSockets({
           },
         });
       } else if (pathname === "/ws/live-transcribe") {
-        session = await ai.live.connect({
+        session = await liveAi.live.connect({
           model: "gemini-3.5-transcribe-live",
           config: {
             responseModalities: [Modality.TEXT],
@@ -228,8 +233,8 @@ export function attachLiveWebSockets({
         const rawTarget = (url.searchParams.get("targetLang") || "es").trim().toLowerCase();
         const targetLanguageCode = ALLOWED_TRANSLATE_LANGS.has(rawTarget) ? rawTarget : "es";
 
-        session = await ai.live.connect({
-          model: "gemini-3.5-live-translate-preview",
+        session = await liveAi.live.connect({
+          model: "gemini-4-live-translate",
           config: {
             responseModalities: [Modality.AUDIO],
             inputAudioTranscription: {},

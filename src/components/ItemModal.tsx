@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Check, X } from "lucide-react";
 import type { ModalState, ResourceType } from "../types";
 
@@ -32,6 +32,16 @@ export function ItemModal({ modal, onClose, onSave }: ItemModalProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    function handleKey(e: KeyboardEvent) {
+      if (e.key === "Escape" && !busy) {
+        onClose();
+      }
+    }
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [busy, onClose]);
+
   const setField = (key: string, value: string | number) => {
     setForm((prev) => ({ ...prev, [key]: value }));
   };
@@ -55,6 +65,9 @@ export function ItemModal({ modal, onClose, onSave }: ItemModalProps) {
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={modal.title}
       className="fixed inset-0 z-50 bg-canvas/75 backdrop-blur-xs flex items-center justify-center p-4"
       onMouseDown={onClose}
     >
